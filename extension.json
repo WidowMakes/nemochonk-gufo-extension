@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "name": "nemochonk",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.74",
+  "entry": "nemochonk_register",
+  "registration_target": "gufo_nemochonk",
+  "depends": [],
+  "platforms": [
+    "linux"
+  ],
+  "providers": [
+    {
+      "id": "nemochonk",
+      "capability": "text_generation",
+      "keys": [
+        "gguf:nemochonk"
+      ],
+      "model_ids": [
+        "NemoChonk-Nano-95B"
+      ],
+      "speculative": [
+        "mtp"
+      ],
+      "target": "gufo_nemochonk_text",
+      "entry": "nemochonk_provider_register"
+    }
+  ],
+  "options": [
+    {
+      "name": "--prefill-ubatch",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "nemochonk"
+      ],
+      "help": "Prompt tokens per prefill ubatch (default: 2048)"
+    },
+    {
+      "name": "--reasoning-effort",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "nemochonk"
+      ],
+      "help": "Mistral 5 reasoning_effort passed to chat template: low, high (default), or max"
+    },
+    {
+      "name": "--kv-type",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "nemochonk"
+      ],
+      "help": "KV cache element type: f16 (default) or q8_0"
+    }
+  ],
+  "targets": {
+    "gufo_nemochonk": {
+      "requires": []
+    },
+    "gufo_nemochonk_text": {
+      "requires": [
+        "hip"
+      ]
+    }
+  },
+  "licenses": [
+    "LICENSE",
+    "third_party/llama.cpp/LICENSE"
+  ]
+}
