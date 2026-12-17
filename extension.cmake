@@ -122,3 +122,35 @@ if(TARGET gufo_nemochonk_text)
   target_compile_options(gufo_nemochonk_text PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O3>)
 endif()
+
+if(BUILD_TESTING AND NOT TARGET nemochonk_tests)
+  add_custom_target(nemochonk_tests)
+endif()
+
+gufo_extension_target(
+  NAME nemochonk_probe_test
+  SOURCES tests/probe_test.cpp
+  LINK_LIBRARIES gufo_nemochonk gufo_ext_runtime gufo_ext_core
+)
+if(TARGET nemochonk_probe_test)
+  add_test(NAME nemochonk.probe COMMAND nemochonk_probe_test)
+  set_tests_properties(nemochonk.probe PROPERTIES
+    LABELS "cpu;nemochonk")
+  if(TARGET nemochonk_tests)
+    add_dependencies(nemochonk_tests nemochonk_probe_test)
+  endif()
+endif()
+
+gufo_extension_target(
+  NAME nemochonk_tool_dialect_test
+  SOURCES tests/tool_dialect_test.cpp
+  LINK_LIBRARIES gufo_nemochonk gufo_ext_runtime gufo_ext_core
+)
+if(TARGET nemochonk_tool_dialect_test)
+  add_test(NAME nemochonk.tool_dialect COMMAND nemochonk_tool_dialect_test)
+  set_tests_properties(nemochonk.tool_dialect PROPERTIES
+    LABELS "cpu;nemochonk")
+  if(TARGET nemochonk_tests)
+    add_dependencies(nemochonk_tests nemochonk_tool_dialect_test)
+  endif()
+endif()
