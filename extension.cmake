@@ -65,7 +65,8 @@ if(ENGINE_ENABLE_HIP)
   set(LLAMA_BUILD_SERVER OFF)
   set(LLAMA_BUILD_APP OFF)
   set(LLAMA_BUILD_COMMON ON)
-  set(LLAMA_BUILD_MTMD OFF)
+  set(LLAMA_BUILD_MTMD ON)
+  set(MTMD_VIDEO OFF)
   set(LLAMA_ALL_WARNINGS OFF)
   set(LLAMA_OPENSSL OFF)
   set(LLAMA_SUBPROCESS OFF)
@@ -91,6 +92,8 @@ if(ENGINE_ENABLE_HIP)
     "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp/vendor" EXCLUDE_FROM_ALL)
   add_subdirectory("${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/common"
     "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp/common" EXCLUDE_FROM_ALL)
+  add_subdirectory("${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/tools/mtmd"
+    "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp/tools/mtmd" EXCLUDE_FROM_ALL)
 endif()
 
 gufo_extension_target(
@@ -104,6 +107,7 @@ gufo_extension_target(
     gufo_ext_core
     gufo_ext_cache
     gufo_ext_hip
+    mtmd
     llama-common
     llama
     ggml
