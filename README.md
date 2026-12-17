@@ -66,8 +66,47 @@ Running `gufo serve --host 0.0.0.0 --port 8082 llm --model /models/nemochonk-nan
 - `/v1/models` returns `"NemoChonk Nano 95B A7B"` (`context_length: 16384`).
 - Streaming `POST /v1/chat/completions` (`max_tokens: 32`, `temperature: 0`) emits coherent `delta.reasoning_content` SSE chunks: `prompt_n: 21` (`126.90` prompt tok/s), `predicted_n: 32` (`24.76` gen tok/s), `draft_rounds: 12`, `draft_n: 36`, `draft_n_accepted: 19`.
 
-## Known Limitations
+## Known Limitations & Pending Verification
 
-- **Pending rebuild & verification**: On branch `feat/nemochonk-upstream-ready`, Mistral v15 tool calling (`nemochonk-v15`), `--mmproj` vision (`mtmd`), prefix reuse (`NemochonkAdapter`), CLI `gufo prompt`/`chat`/`bench` runs, and unit tests have **not** yet been compiled or verified against live weights because rebuilding via `gufo extension install` is pending approval.
+- **Pending rebuild & verification**: On branch `feat/nemochonk-upstream-ready`, rebuilding the extension via `gufo extension install` is permission-blocked in this session, so the following remain **uncompiled and unverified**:
+  - Mistral v15 `nemochonk-v15` tool calling (`tool_choice: auto`/`required`, streaming `delta.tool_calls`, `[TOOL_RESULTS]` continuation)
+  - Vision input (`--mmproj` via `mtmd`, `input_modalities: ["text", "image"]`, real image completion)
+  - Prefix reuse / continuation cache (`NemochonkAdapter` `kPrivateState` snapshots, `cache_n > 0`, cancellation/rollback)
+  - CLI runs (`gufo diagnose --section extensions --json`, `gufo prompt`, `gufo chat`, `gufo bench`) against the real GGUF
+  - Unit tests (`nemochonk_probe_test`, `nemochonk_tool_dialect_test`) in a `BUILD_TESTING=ON` Gufo checkout
+- **Registry packaging requirement**: `gufo extension install <name>` and `tools/registry.py verify` fetch with `git clone` / `git checkout --detach` without `--recurse-submodules`, so `third_party/llama.cpp` must be vendored directly as regular tracked files (not only as an uninitialized git submodule) before publishing for registry installs.
 - **Platforms**: Linux `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
 - **Release history**: `0.1.0` (pre-registry development on `feat/nemochonk-upstream-ready`).
+
+### Remaining Verification Commands
+
+```sh
+# 1. Rebuild and install updated extension .so
+podman run --rm --userns=keep-id:uid=1000,gid=1000 \
+  -v /home/andy/source/nemochonk-gufo-extension:/ext-src:ro \
+  -v /home/andy/source/gufo-extensions:/home/gufo/.local/share/gufo/extensions \
+  ghcr.io/gufo-org/toolboxes/gufo-runtime:edge \
+  gufo extension install /ext-src --yes
+
+# 2. Stop 8082 temporarily (~125 GiB GTT budget with 8080 running) and verify CLI drivers
+podman stop gufo-nemochonk-8082
+podman run --rm --userns=keep-id:uid=1000,gid=1000 --device /dev/kfd --device /dev/dri \
+  --group-add keep-groups --ulimit memlock=-1 \
+  -v /home/andy/models:/models:ro \
+  -v /home/andy/source/gufo-extensions:/home/gufo/.local/share/gufo/extensions:ro \
+  ghcr.io/gufo-org/toolboxes/gufo-runtime:edge \
+  gufo diagnose --section extensions --json
+# Repeat with: gufo prompt --model ... --mmproj ... --image ..., gufo chat, gufo bench
+
+# 3. Recreate 8082 with --mmproj and run live HTTP checks (models, streaming+MTP, tools, vision, prefix cache, cancel)
+podman rm -f gufo-nemochonk-8082
+podman run -d --name gufo-nemochonk-8082 --userns=keep-id:uid=1000,gid=1000 \
+  --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1 \
+  -p 8082:8082 -v /home/andy/models:/models:ro \
+  -v /home/andy/source/gufo-extensions:/home/gufo/.local/share/gufo/extensions:ro \
+  ghcr.io/gufo-org/toolboxes/gufo-runtime:edge \
+  gufo serve --host 0.0.0.0 --port 8082 llm \
+    --model /models/nemochonk-nano-95b/NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf \
+    --mmproj /models/nemochonk-nano-95b/mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf \
+    --speculative mtp --served-model-name "NemoChonk Nano 95B A7B" --sessions 1 --context 16384 --reasoning-effort low
+```
