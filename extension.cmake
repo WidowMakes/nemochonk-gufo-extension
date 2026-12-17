@@ -5,6 +5,7 @@ gufo_extension_target(
   SOURCES
     src/extension.cpp
     src/probe.cpp
+    src/tool_dialect.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_ext_core
@@ -103,8 +104,8 @@ gufo_extension_target(
     gufo_ext_core
     gufo_ext_cache
     gufo_ext_hip
-    llama
     llama-common
+    llama
     ggml
 )
 
