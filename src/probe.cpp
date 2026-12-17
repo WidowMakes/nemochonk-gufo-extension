@@ -28,4 +28,13 @@ bool Probe(std::string_view model_root) {
   }
 }
 
+std::optional<sampling::TextSamplingDefaults> SamplingDefaults() {
+  return std::nullopt;
+}
+
+std::optional<sampling::TextSamplingDefaults> SamplingDefaults(
+    const core::GgufReader&) {
+  return SamplingDefaults();
+}
+
 }  // namespace gufo::models::nemochonk

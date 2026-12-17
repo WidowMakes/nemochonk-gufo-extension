@@ -26,6 +26,40 @@
       "entry": "nemochonk_provider_register"
     }
   ],
+  "models": [
+    {
+      "id": "nemochonk-nano-95b",
+      "provider": "nemochonk",
+      "license": "LicenseRef-Mistral-5-Ecosystem-Open-Weight-License",
+      "description": "Mistral NemoChonk Nano 95B-A7B Preview (MXFP4-MTP GGUF with BF16 Pixtral mmproj)",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+            "revision": "0d525ba91cf51a674ae7ee58d756006839d42fbb"
+          },
+          "include": [
+            "NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+            "revision": "0d525ba91cf51a674ae7ee58d756006839d42fbb"
+          },
+          "include": [
+            "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf"
+          ]
+        }
+      ]
+    }
+  ],
   "options": [
     {
       "name": "--prefill-ubatch",
@@ -78,8 +112,56 @@
       "requires": [
         "hip"
       ]
+    },
+    "nemochonk_probe_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_tool_dialect_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
     }
   },
+  "production_paths": {
+    "include": [
+      "src/**/*.cpp",
+      "src/**/*.hpp",
+      "src/**/*.h",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "third_party/"
+    ]
+  },
+  "vendored_paths": [
+    "third_party/llama.cpp/"
+  ],
+  "docs": {
+    "title": "NemoChonk Nano 95B-A7B",
+    "inputs": "Single-file MXFP4-MTP GGUF; text, reasoning, tool calls, and images (BF16 mmproj)",
+    "guide": "README.md"
+  },
+  "tests": [
+    {
+      "target": "nemochonk_probe_test",
+      "ctest": "nemochonk\\.probe",
+      "check_pr": true
+    },
+    {
+      "target": "nemochonk_tool_dialect_test",
+      "ctest": "nemochonk\\.tool_dialect",
+      "check_pr": true
+    }
+  ],
+  "test_labels": [
+    "nemochonk"
+  ],
   "licenses": [
     "LICENSE",
     "third_party/llama.cpp/LICENSE"

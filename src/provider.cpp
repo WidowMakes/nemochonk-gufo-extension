@@ -14,6 +14,7 @@ void nemochonk_provider_register(gufo::ext::Registry& registry) {
       .probe = &nc::Probe,
       .probe_gguf = &nc::ProbeGguf,
       .create = &nc::CreateRunner,
+      .sampling_defaults = &nc::SamplingDefaults,
       .accepts_unsized_tensors = true,
       .speculative_defaults = {{.backend = "mtp",
                                 .max_draft_tokens = 3,

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "models": {
+    "nemochonk-nano-95b": {
+      "weights": {
+        "source": {
+          "hf": "Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+          "revision": "0d525ba91cf51a674ae7ee58d756006839d42fbb"
+        },
+        "include": [
+          "NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf",
+            "size": 59897384768,
+            "sha256": "a033d2ac3eb7b4a82fd0a6ebc9f93af69e94db5f82da407a18b051b92af5b97b"
+          }
+        ]
+      },
+      "mmproj": {
+        "source": {
+          "hf": "Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+          "revision": "0d525ba91cf51a674ae7ee58d756006839d42fbb"
+        },
+        "include": [
+          "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf",
+            "size": 3375478624,
+            "sha256": "ebee84979a8702cc1ae89ec99b68bd1e21ae43a39217625f34205e643f7a2872"
+          }
+        ]
+      }
+    }
+  }
+}
