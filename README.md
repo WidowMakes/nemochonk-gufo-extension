@@ -27,11 +27,7 @@ Obtain weights from Hugging Face (or via `gufo model` once installed) subject to
 
 ## Build & Install
 
-If `third_party/llama.cpp` is not populated yet:
-
-```sh
-git submodule update --init --recursive
-```
+The trimmed `eauchs/llama.cpp` dependency (`mistral5` @ `ea376968dc58bfe2b75dfb53be22d14506896392`, containing `LICENSE`, `cmake/`, `common/`, `ggml/`, `include/`, `src/`, `tools/mtmd/`, `vendor/`) is vendored inline under `third_party/llama.cpp/`, so non-recursive Git clones build cleanly with no submodule fetch.
 
 Build and install into Gufo using `ghcr.io/gufo-org/toolboxes/gufo-runtime:edge`:
 
@@ -76,6 +72,5 @@ Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`), `ghcr.io/gufo-org/
 
 ## Known Limitations
 
-- **Registry packaging requirement**: `gufo extension install <name>` and `tools/registry.py verify` fetch with `git clone` / `git checkout --detach` without `--recurse-submodules`, so `third_party/llama.cpp` must be vendored directly as regular tracked files (not only as an uninitialized git submodule) before publishing for registry installs.
 - **Platforms**: Linux `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
 - **Release history**: `0.1.0` (pre-registry development on `feat/nemochonk-upstream-ready`).
