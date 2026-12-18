@@ -1754,13 +1754,12 @@ struct llama_model_nemochonk : public llama_model_base {
 
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
+        ggml_tensor * build_trunk(llm_graph_input_mem_hybrid * inp);
+        ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp);
+        ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
+        ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
+        ggml_tensor * build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
-        ggml_tensor * build_dsa(llm_graph_input_attn_kv * inp, const llama_kv_cache_context * mctx_idx,
-                ggml_tensor * x, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, int il);
-    };
-
-    struct graph_mtp : public llm_graph_context {
-        graph_mtp(const llm_graph_params & params);
     };
 };
 

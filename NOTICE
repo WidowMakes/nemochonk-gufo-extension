@@ -1,0 +1,40 @@
+Third-Party Notices
+===================
+
+nemochonk-gufo-extension is licensed under the MIT License (see LICENSE).
+
+This extension vendors trimmed source components from llama.cpp and its
+retained vendored third-party libraries under third_party/llama.cpp/:
+
+1. llama.cpp (`eauchs/llama.cpp` `mistral5` @ `c6d7b7c1bd1352b054218084e1d097fd0950590a`,
+   equivalent to `ggml-org/llama.cpp` @ `80ca635e` + PR `#35025` GDP recurrent replay)
+   License: MIT
+   File: third_party/llama.cpp/LICENSE
+
+2. xxHash (Copyright (c) 2012-2021 Yann Collet)
+   License: BSD-2-Clause
+   File: third_party/llama.cpp/vendor/hash/xxhash/LICENSE
+
+3. rotate-bits (Copyright (c) 2021 William Casarin)
+   License: MIT
+   File: third_party/llama.cpp/vendor/hash/rotate-bits/LICENSE.md
+
+4. sha1 (By Steve Reid)
+   License: Public Domain
+   File: third_party/llama.cpp/vendor/hash/sha1/LICENSE
+
+5. sha256 (Igor Pavlov, 2010-06-11)
+   License: Public Domain
+   File: third_party/llama.cpp/vendor/hash/sha256/LICENSE
+
+6. Wuffs (Copyright 2023 The Wuffs Authors)
+   License: Apache-2.0 OR MIT
+   File: third_party/llama.cpp/vendor/wuffs/LICENSE
+
+7. JSON for Modern C++ / nlohmann/json v3.12.0 (Copyright 2013-2025 Niels Lohmann)
+   License: MIT
+   File: third_party/llama.cpp/vendor/nlohmann/LICENSE
+
+8. miniaudio v0.11.26 (Copyright 2026 David Reid)
+   License: Unlicense (Public Domain) OR MIT-0
+   File: third_party/llama.cpp/vendor/miniaudio/LICENSE

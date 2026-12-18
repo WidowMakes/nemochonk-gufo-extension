@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "nemochonk",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "api_version": ">= 0.3.74",
   "entry": "nemochonk_register",
   "registration_target": "gufo_nemochonk",
@@ -124,6 +124,12 @@
         "testing"
       ],
       "role": "test"
+    },
+    "nemochonk_snapshot_pool_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
     }
   },
   "production_paths": {
@@ -133,6 +139,7 @@
       "src/**/*.h",
       "third_party/llama.cpp/**",
       "LICENSE",
+      "NOTICE",
       "extension.*",
       "models.lock.json"
     ],
@@ -165,6 +172,11 @@
       "target": "nemochonk_tool_dialect_test",
       "ctest": "nemochonk\\.tool_dialect",
       "check_pr": true
+    },
+    {
+      "target": "nemochonk_snapshot_pool_test",
+      "ctest": "nemochonk\\.snapshot_pool",
+      "check_pr": true
     }
   ],
   "test_labels": [
@@ -172,6 +184,14 @@
   ],
   "licenses": [
     "LICENSE",
-    "third_party/llama.cpp/LICENSE"
+    "NOTICE",
+    "third_party/llama.cpp/LICENSE",
+    "third_party/llama.cpp/vendor/hash/xxhash/LICENSE",
+    "third_party/llama.cpp/vendor/hash/rotate-bits/LICENSE.md",
+    "third_party/llama.cpp/vendor/hash/sha1/LICENSE",
+    "third_party/llama.cpp/vendor/hash/sha256/LICENSE",
+    "third_party/llama.cpp/vendor/miniaudio/LICENSE",
+    "third_party/llama.cpp/vendor/nlohmann/LICENSE",
+    "third_party/llama.cpp/vendor/wuffs/LICENSE"
   ]
 }

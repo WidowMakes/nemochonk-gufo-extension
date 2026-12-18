@@ -56,8 +56,8 @@ enum resize_algo {
     RESIZE_ALGO_BICUBIC,
     RESIZE_ALGO_LANCZOS,
 
-    RESIZE_ALGO_FLAG_TORCH = 1 << 8,
-    RESIZE_ALGO_FLAG_F32   = 1 << 9, // resize the float image, see img_tool::resize_bicubic_f32
+    RESIZE_ALGO_FLAG_TORCH  = 1 << 8,
+    RESIZE_ALGO_FLAG_OPENCV = 1 << 9,
 };
 
 // Padding style for img_tool::resize

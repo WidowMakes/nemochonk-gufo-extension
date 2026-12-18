@@ -78,7 +78,7 @@ if(ENGINE_ENABLE_HIP)
   set(LLAMA_VERSION_PATCH 0)
   set(LLAMA_VERSION_BASE "1.2.0")
   set(LLAMA_BUILD_NUMBER 0)
-  set(LLAMA_BUILD_COMMIT "ea37696")
+  set(LLAMA_BUILD_COMMIT "c6d7b7c1")
   function(llama_add_compile_flags)
   endfunction()
   function(license_add_file)
@@ -113,10 +113,26 @@ gufo_extension_target(
     ggml
 )
 
-install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
+install(FILES
+  "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
+  "${GUFO_EXTENSION_BUILD_ROOT}/NOTICE"
   DESTINATION share/licenses/gufo/extensions/nemochonk)
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/LICENSE"
   DESTINATION share/licenses/gufo/extensions/nemochonk/llama.cpp)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/vendor/hash/xxhash/LICENSE"
+  DESTINATION share/licenses/gufo/extensions/nemochonk/vendor/xxhash)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/vendor/hash/rotate-bits/LICENSE.md"
+  DESTINATION share/licenses/gufo/extensions/nemochonk/vendor/rotate-bits)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/vendor/hash/sha1/LICENSE"
+  DESTINATION share/licenses/gufo/extensions/nemochonk/vendor/sha1)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/vendor/hash/sha256/LICENSE"
+  DESTINATION share/licenses/gufo/extensions/nemochonk/vendor/sha256)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/vendor/miniaudio/LICENSE"
+  DESTINATION share/licenses/gufo/extensions/nemochonk/vendor/miniaudio)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/vendor/nlohmann/LICENSE"
+  DESTINATION share/licenses/gufo/extensions/nemochonk/vendor/nlohmann)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/third_party/llama.cpp/vendor/wuffs/LICENSE"
+  DESTINATION share/licenses/gufo/extensions/nemochonk/vendor/wuffs)
 
 if(TARGET gufo_nemochonk_text)
   target_compile_options(gufo_nemochonk_text PRIVATE
@@ -152,5 +168,21 @@ if(TARGET nemochonk_tool_dialect_test)
     LABELS "cpu;nemochonk")
   if(TARGET nemochonk_tests)
     add_dependencies(nemochonk_tests nemochonk_tool_dialect_test)
+  endif()
+endif()
+
+gufo_extension_target(
+  NAME nemochonk_snapshot_pool_test
+  SOURCES tests/snapshot_pool_test.cpp
+  LINK_LIBRARIES gufo_ext_cache gufo_ext_runtime gufo_ext_core
+)
+if(TARGET nemochonk_snapshot_pool_test)
+  target_include_directories(nemochonk_snapshot_pool_test PRIVATE
+    "${GUFO_EXTENSION_BUILD_ROOT}")
+  add_test(NAME nemochonk.snapshot_pool COMMAND nemochonk_snapshot_pool_test)
+  set_tests_properties(nemochonk.snapshot_pool PROPERTIES
+    LABELS "cpu;nemochonk")
+  if(TARGET nemochonk_tests)
+    add_dependencies(nemochonk_tests nemochonk_snapshot_pool_test)
   endif()
 endif()
