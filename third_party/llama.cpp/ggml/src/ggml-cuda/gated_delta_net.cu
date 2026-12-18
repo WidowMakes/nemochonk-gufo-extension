@@ -401,6 +401,27 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
 
     const int64_t S_v = v->ne[0];
     const int64_t H   = v->ne[1];
+    int v_active = (int) S_v;
+    const ggml_tensor * vp = v;
+    while (vp != nullptr && (vp->op == GGML_OP_RESHAPE || vp->op == GGML_OP_VIEW) && vp->view_src != nullptr) {
+        if (vp->nb[0] != sizeof(T)) {
+            vp = nullptr;
+            break;
+        }
+        vp = vp->view_src;
+    }
+    if (vp != nullptr && vp->op == GGML_OP_PAD && vp->src[0] != nullptr) {
+        bool only_rp0 = ggml_get_op_params_i32(vp, 0) == 0 && ggml_get_op_params_i32(vp, 8) == 0;
+        for (int p = 2; p < 8; ++p) {
+            if (ggml_get_op_params_i32(vp, p) != 0) {
+                only_rp0 = false;
+            }
+        }
+        if (only_rp0 && vp->src[0]->ne[0] > 0 && vp->src[0]->ne[0] < S_v &&
+            vp->ne[0] == S_v && (vp->src[0]->ne[0] % 32 == 0)) {
+            v_active = (int) vp->src[0]->ne[0];
+        }
+    }
     return {
         (const T *) q->data,
         (const T *) k->data,
@@ -425,6 +446,7 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
         (int64_t) (beta->nb[2] / sizeof(float)),
         (int64_t) (beta->nb[3] / sizeof(float)),
         1.0f / sqrtf((float) S_v),
+        v_active,
         g->ne[0] == 1 && ggml_get_op_params_i32(dst, 0) < v->ne[2] && S_v == 128 && q->ne[0] == 128,
     };
 }

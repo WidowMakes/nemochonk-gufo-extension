@@ -171,9 +171,11 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
     const int tid = warp * warp_size + lane;
     const int sub = warp_size > 32 ? lane / 32 : 0;
     const int slane = warp_size > 32 ? lane % 32 : lane;
-    const int slice = blockIdx.x % (D / V);
-    const int h = (blockIdx.x / (D / V)) % a.H;
-    const int seq = blockIdx.x / ((D / V) * a.H);
+    const int active_v = (a.v_active > 0 && a.v_active <= D && a.v_active % V == 0) ? a.v_active : D;
+    const int n_slices = active_v / V;
+    const int slice = blockIdx.x % n_slices;
+    const int h = (blockIdx.x / n_slices) % a.H;
+    const int seq = blockIdx.x / (n_slices * a.H);
     const int v0 = slice * V;
     const int64_t soff = ((int64_t) seq * a.H + h) * D * D;
     const int64_t qoff = (seq / a.rq3) * a.sq3 + (h % a.H_k) * a.sq1;
@@ -411,6 +413,13 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
             a.state_out[soff + (v0 + c + acc::get_j(i)) * D + r + acc::get_i(i)] = state[j].x[i];
         }
     }
+    if (active_v < D) {
+        const int zero_vec_total = (D - active_v) * (D / 4);
+        float4 * const zero_dst  = reinterpret_cast<float4 *>(a.state_out + soff + active_v * D);
+        for (int idx = slice * 256 + tid; idx < zero_vec_total; idx += n_slices * 256) {
+            zero_dst[idx] = make_float4(0.f, 0.f, 0.f, 0.f);
+        }
+    }
 #else
     GGML_UNUSED_VARS(a);
     NO_DEVICE_CODE;
@@ -515,9 +524,11 @@ bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args<T> & a, c
 #ifdef GGML_USE_HIP
     const int warp_size = ggml_cuda_info().devices[device].warp_size;
     if (path == gdn_path::slice32_two_blocks) {
-        gdn_single<T, 16, 32, 2><<<a.H * a.n_seqs * 4, dim3(warp_size, 256 / warp_size), sizeof(shared<16, 32>), stream>>>(a);
+        const int active_v = (a.v_active > 0 && a.v_active <= D && a.v_active % 32 == 0) ? a.v_active : D;
+        gdn_single<T, 16, 32, 2><<<a.H * a.n_seqs * (active_v / 32), dim3(warp_size, 256 / warp_size), sizeof(shared<16, 32>), stream>>>(a);
     } else {
-        gdn_single<T, 16, 64><<<a.H * a.n_seqs * 2, dim3(warp_size, 256 / warp_size), sizeof(shared<16, 64>), stream>>>(a);
+        const int active_v = (a.v_active > 0 && a.v_active <= D && a.v_active % 64 == 0) ? a.v_active : D;
+        gdn_single<T, 16, 64><<<a.H * a.n_seqs * (active_v / 64), dim3(warp_size, 256 / warp_size), sizeof(shared<16, 64>), stream>>>(a);
     }
 #else
     if (path == gdn_path::slice32_two_blocks) {
