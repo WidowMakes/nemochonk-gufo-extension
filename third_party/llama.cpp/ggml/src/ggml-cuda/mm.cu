@@ -432,6 +432,7 @@ static bool ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
 }
 
 #include "mm-bf16-wmma.cuh"
+#include "mm-hipblaslt.cuh"
 #include "mm-tiny-f32.cuh"
 
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue, cuBLASLt fp8 fold or cuBLAS alpha),
@@ -523,6 +524,9 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         if (ggml_cuda_mul_mat_fp8(ctx, src0, src1, dst, weight_scale)) {
             return weight_scale != nullptr;
         }
+    }
+    if (ggml_cuda_mul_mat_hipblaslt(ctx, src0, src1, dst)) {
+        return false;
     }
     if (ggml_cuda_mul_mat_bf16_wmma(ctx, src0, src1, dst)) {
         return false;
