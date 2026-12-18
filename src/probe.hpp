@@ -1,7 +1,7 @@
 #pragma once
 
 #include <gufo/ext/gguf_reader.hpp>
-#include <gufo/ext/sampling.hpp>
+#include <gufo/ext/text.hpp>
 #include <optional>
 #include <string_view>
 

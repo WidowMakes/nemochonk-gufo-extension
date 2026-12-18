@@ -959,26 +959,31 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
     if (offset >= prompt.size()) {
       throw std::logic_error("nemochonk prefill has no input");
     }
-    const std::size_t consumed = std::min<std::size_t>(
+    std::size_t consumed = std::min<std::size_t>(
         {max_input_tokens, prompt.size() - offset, engine_->ubatch});
+    const ImageSpan* active_span = nullptr;
+    if (slot.image_ctx) {
+      for (const auto& span : slot.image_ctx->spans) {
+        if (offset >= span.offset && offset < span.offset + span.n_tokens) {
+          active_span = &span;
+          consumed =
+              std::min(consumed, span.offset + span.n_tokens - offset);
+          break;
+        }
+        if (span.offset > offset) {
+          consumed = std::min(consumed, span.offset - offset);
+        }
+      }
+    }
     if (offset + consumed > engine_->context) {
       throw std::invalid_argument("nemochonk prompt exceeds context");
     }
     const bool need_logits = (offset + consumed == prompt.size());
 
-    // Pre-encode any image spans overlapping [offset, offset + consumed) before
-    // acquiring engine_->mutex.
-    std::vector<const ImageSpan*> step_spans;
-    if (slot.image_ctx) {
-      for (const auto& span : slot.image_ctx->spans) {
-        if (span.offset + span.n_tokens > offset &&
-            span.offset < offset + consumed) {
-          if (!span.embd) {
-            throw std::logic_error("nemochonk image span has no embeddings");
-          }
-          step_spans.push_back(&span);
-        }
-      }
+    // Split text tokens and image embeddings into homogeneous batches because
+    // the MTP draft context rejects batches mixing token ids and embeddings.
+    if (active_span != nullptr && !active_span->embd) {
+      throw std::logic_error("nemochonk image span has no embeddings");
     }
 
     const std::lock_guard lock(engine_->mutex);
@@ -1010,18 +1015,10 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
       const std::size_t global_pos = offset + i;
       const llama_pos pos = static_cast<llama_pos>(global_pos);
       const bool is_out = need_logits && (i + 1 == consumed);
-
-      const ImageSpan* hit = nullptr;
-      for (const auto* span : step_spans) {
-        if (global_pos >= span->offset &&
-            global_pos < span->offset + span->n_tokens) {
-          hit = span;
-          break;
-        }
-      }
-      if (hit != nullptr) {
-        const std::size_t row = global_pos - hit->offset;
-        const float* row_ptr = hit->embd->data() + row * engine_->n_embd_inp;
+      if (active_span != nullptr) {
+        const std::size_t row = global_pos - active_span->offset;
+        const float* row_ptr =
+            active_span->embd->data() + row * engine_->n_embd_inp;
         batch.add_embd({row_ptr, 1, engine_->n_embd_inp}, &pos, 0, is_out);
       } else {
         const auto tok = static_cast<llama_token>(prompt[global_pos]);
