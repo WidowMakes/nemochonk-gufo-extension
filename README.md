@@ -67,10 +67,26 @@ Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`), `ghcr.io/gufo-org/
   - Streaming chat + MTP: `21.09` tok/s (`draft_n_accepted: 71/168`), `[THINK]` split cleanly to `delta.reasoning_content`.
   - Vision completion (`--mmproj` + MTP): `"Red on top and blue on the bottom."`, `119.31` prompt tok/s, `25.00` gen tok/s, `draft_n_accepted: 45/78`.
   - Tool calling (`nemochonk-v15`): streaming `tool_choice: "required"` emitted 7 `delta.tool_calls` chunks (`finish_reason: "tool_calls"`); `tool_choice: "auto"` returned `get_weather({"city":"Paris","unit":"celsius"})`; `[TOOL_RESULTS]` continuation replied `"The current weather in Paris is **18°C and sunny**."`.
-  - Prefix cache reuse: turn 1 prefilled `prompt_n: 402` (`cache_n: 0`); turn 2 hit RAM cache with `cache_n: 402`, `prompt_n: 16`, `cache_restore_ms: 0.08`, `reuse: "ram"`.
-  - Cancellation & recovery: mid-stream abort after 5 chunks followed by clean completion recovery.
+  - Prefix cache reuse & cancellation recovery: multi-turn cache hit (`cache_n: 402` -> `4096` tokens restored in `0.08–0.10 ms`, `reuse: "ram"`), mid-stream SSE abort recovery.
+
+## Performance
+
+Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 125 GiB unified RAM), `gufo-runtime:edge` (`7e35ffe`, API `0.3.74`), `NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf` + BF16 `mmproj`, `--speculative mtp --sessions 1 --context 16384 --reasoning-effort low`:
+
+| Workload (HTTP greedy `t=0`, MTP on) | Prompt tokens | Restored (`cache_n`) | Prefill (`pp`) | Decode (`tg`) | MTP accepted | Wall / TTFT |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Short prompt (`max_tokens=128`) | 37 | 0 | 166.44 tok/s | 20.17 tok/s | 69/176 (39.2%) | 6.64 s / 413 ms |
+| ~4k prompt (`max_tokens=128`) | 3,966 | 0 | 339.16 tok/s | 24.06 tok/s | 79/142 (55.6%) | 17.12 s / 11.91 s |
+| ~12k prompt (`max_tokens=128`, EOG at 77) | 12,031 | 0 | 329.12 tok/s | 26.71 tok/s | 52/78 (66.7%) | 39.89 s / 37.12 s |
+| ~12k follow-up (`cache_n=4096`, `max_tokens=64`) | 7,968 new | 4,096 (0.10 ms) | 332.07 tok/s | 24.98 tok/s | 40/69 (58.0%) | 27.09 s / 24.64 s |
+| Vision 64x64 PNG (`--mmproj`, EOG at 54) | 46 | 0 | 121.51 tok/s | 27.77 tok/s | 37/54 (68.5%) | 2.37 s / 530 ms |
+
+- Standalone CLI `gufo bench -p 128 -n 64 --speculative mtp`: `pp128 = 157.05` tok/s, `tg64 = 36.14` tok/s.
+- Resident memory footprint (1 session, `--context 16384`, `--mmproj`): ~`64.25 GiB` (`68,983,554,048` / `134,302,384,128` bytes GTT), ~`81 GiB / 125 GiB` host RAM used.
 
 ## Known Limitations
 
 - **Platforms**: Linux `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
-- **Release history**: `0.1.0` — Initial release (NemoChonk Nano 95B-A7B MXFP4-MTP, BF16 Pixtral vision, Mistral v15 tools, prefix cache reuse).
+- **Release history**:
+  - `0.1.1`: Added HTTP short/long/vision/cache performance measurements on Strix Halo (`gfx1151`).
+  - `0.1.0`: Initial release (NemoChonk Nano 95B-A7B MXFP4-MTP, BF16 Pixtral vision, Mistral v15 tools, prefix cache reuse).
