@@ -11,9 +11,17 @@ struct ggml_cuda_ssm_conv_state {
     int64_t         state_ss;
     const int32_t * cols;     // [d_conv - 1] window columns per seq, null: the first d_conv - 1 columns
     int64_t         cols_ss;
-    const float *   x;        // [channels, n_t] per seq
+    const float *   x;        // [channels, n_t] per seq (or first concat slice when x1 != nullptr)
     int64_t         x_st;
     int64_t         x_ss;
+    const float *   x1;       // optional 2nd concat slice along channel dim
+    const float *   x2;       // optional 3rd concat slice along channel dim
+    int64_t         x_w0;     // width of x slice (start of x1)
+    int64_t         x_w1;     // width of x1 slice (start of x2 = x_w0 + x_w1)
+    int64_t         x1_st;
+    int64_t         x1_ss;
+    int64_t         x2_st;
+    int64_t         x2_ss;
     float *         store;    // as state
     int64_t         store_sc;
     int64_t         store_sj;
