@@ -2269,6 +2269,38 @@ static bool ggml_cuda_match_tiny_mm_add(ggml_cgraph * cgraph, int i, ggml_cuda_t
     return true;
 }
 
+static bool ggml_cuda_match_hc_read_rms_norm(const ggml_cgraph * cgraph, int i) {
+    static constexpr ggml_op hc_read_ops[4] = {
+        GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_RMS_NORM, GGML_OP_MUL,
+    };
+    if (i + 4 > cgraph->n_nodes) {
+        return false;
+    }
+    const int out_idx = i + 3;
+    if (!ggml_can_fuse_subgraph(cgraph, i, 4, hc_read_ops, &out_idx, 1)) {
+        return false;
+    }
+    const ggml_tensor * mm      = cgraph->nodes[i];
+    const ggml_tensor * reshape = cgraph->nodes[i + 1];
+    const ggml_tensor * rms     = cgraph->nodes[i + 2];
+    const ggml_tensor * mul     = cgraph->nodes[i + 3];
+    const ggml_tensor * w       = mm->src[0];
+    const ggml_tensor * streams = mm->src[1];
+    const ggml_tensor * nw      = (mul->src[0] == rms) ? mul->src[1] : (mul->src[1] == rms ? mul->src[0] : nullptr);
+    if (nw == nullptr || w->ne[0] != 3 || w->ne[1] != 1 || w->ne[2] != 1 || w->ne[3] != 1 ||
+        streams->ne[0] != 3 || streams->ne[2] != 1 || streams->ne[3] != 1 ||
+        w->type != GGML_TYPE_F32 || streams->type != GGML_TYPE_F32 ||
+        mul->type != GGML_TYPE_F32 || nw->type != GGML_TYPE_F32 ||
+        !ggml_is_contiguous(streams) || !ggml_is_contiguous(w) ||
+        !ggml_is_contiguous(nw) || !ggml_is_contiguous(mul) ||
+        reshape->view_src != mm || reshape->view_offs != 0 || !ggml_is_contiguous(reshape) ||
+        rms->src[0] != reshape || mul->ne[0] != 3072 || !ggml_are_same_shape(mul, rms) ||
+        nw->ne[0] != 3072 || nw->ne[1] != 1 || nw->ne[2] != 1 || nw->ne[3] != 1) {
+        return false;
+    }
+    return mul->ne[1] * mul->ne[2] * mul->ne[3] > MMVQ_MAX_BATCH_SIZE;
+}
+
 static bool ggml_cuda_match_mmid_softcap_relu_sqr(
         ggml_cgraph * cgraph, int i, float & act_limit_out) {
     static constexpr ggml_op ops[6] = {
@@ -2356,6 +2388,24 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
     if (node->op == GGML_OP_RMS_NORM) {
         if (int n = ggml_cuda_try_fuse_gdn_prologue(cuda_ctx, cgraph, i)) {
             return n;
+        }
+    }
+
+    // HC read fusion: MUL_MAT(w[3,1], streams[3, M*N]) -> RESHAPE(3072, ...) -> RMS_NORM -> MUL
+    if (node->op == GGML_OP_MUL_MAT &&
+        ggml_cuda_info().devices[cuda_ctx->device].warp_size == 32 &&
+        ggml_cuda_match_hc_read_rms_norm(cgraph, i)) {
+        ggml_tensor * mm  = cgraph->nodes[i];
+        ggml_tensor * rms = cgraph->nodes[i + 2];
+        ggml_tensor * mul = cgraph->nodes[i + 3];
+        const ggml_tensor * nw = (mul->src[0] == rms) ? mul->src[1] : mul->src[0];
+        const int out_idx = i + 3;
+        if (((uintptr_t) mm->src[1]->data & 15) == 0 &&
+            ((uintptr_t) nw->data & 15) == 0 &&
+            ((uintptr_t) mul->data & 15) == 0 &&
+            ggml_cuda_check_fusion_memory_ranges(cgraph, i, 4, &out_idx, 1)) {
+            ggml_cuda_op_rms_norm_hc_read_fused(*cuda_ctx, mm, rms, mul);
+            return 3;
         }
     }
 
@@ -3013,6 +3063,12 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
             continue;
         }
 
+        if (ggml_cuda_match_hc_read_rms_norm(cgraph, i)) {
+            add_alloc_deps(i, i + 3);
+            i += 3;
+            continue;
+        }
+
         float act_limit = 0.0f;
         if (ggml_cuda_match_mmid_softcap_relu_sqr(cgraph, i, act_limit)) {
             add_alloc_deps(i, i + 5);
@@ -3178,7 +3234,8 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
 
     // producers: the MUL of a fused RMS_NORM -> MUL, writing q8_1 rows (MMVQ) or bf16 rows (hipBLASLt prefill)
     struct producer_info {
-        int norm;      // the RMS_NORM, the MUL is norm + 1
+        int norm;      // earliest op in the producer subgraph (MM if HC read, else RMS_NORM)
+        int mul_idx;   // the MUL node index
         int last_q8;   // last node that may read q8_1 rows, -1 if none
         int last_bf16; // last node that may read bf16 rows, -1 if none
     };
@@ -3198,7 +3255,11 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
         if (!enabled || (mul->type != GGML_TYPE_F32 && mul->type != GGML_TYPE_BF16) || ne0 % 4 != 0 || ne0 > 4*4096) {
             continue;
         }
-        producers[mul] = { i, -1, -1 };
+        int first = i;
+        if (i >= 2 && cgraph->nodes[i - 2]->op == GGML_OP_MUL_MAT && cgraph->nodes[i - 1]->op == GGML_OP_RESHAPE) {
+            first = i - 2;
+        }
+        producers[mul] = { first, i + 1, -1, -1 };
     }
 
     if (producers.empty()) {
@@ -3216,7 +3277,7 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
             continue;
         }
         auto it = producers.find(ggml_cuda_convert_producer(src1));
-        if (it == producers.end() || j <= it->second.norm + 1 || it->first->ne[0] != src1->ne[0]) {
+        if (it == producers.end() || j <= it->second.mul_idx || it->first->ne[0] != src1->ne[0]) {
             continue;
         }
         if (ggml_is_quantized(src0->type) && it->first->ne[0] % QK8_1 == 0) {
