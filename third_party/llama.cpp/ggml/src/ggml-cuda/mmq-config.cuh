@@ -356,7 +356,9 @@ static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config, const i
     const size_t nbs_ids = config.J*sizeof(int);
     const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config, cc);
     const size_t nbs_y = config.J * (sizeof(block_q8_1_mmq));
-    return nbs_ids + nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
+    const size_t nbs_tiles = nbs_x + GGML_PAD(nbs_y, config.nthreads*sizeof(int));
+    const size_t nbs_q8_wb = size_t(config.J) * (config.I + 1) * sizeof(float);
+    return nbs_ids + std::max(nbs_tiles, nbs_q8_wb);
 }
 
 template <ggml_type type, ggml_prec prec_src1>

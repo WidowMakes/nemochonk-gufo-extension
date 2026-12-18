@@ -448,6 +448,76 @@ static constexpr __device__ ggml_cuda_mmq_vec_dot_t ggml_cuda_mmq_get_vec_dot() 
     return ggml_cuda_mmq_get_util_funcs<type, J, fallback, prec_src1, false>().vec_dot;
 }
 
+template <ggml_type type, int J, bool fallback, ggml_prec prec_src1>
+static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma_q8_1(
+        const float * __restrict__ sum, block_q8_1_mmq * __restrict__ dst_q8,
+        float * __restrict__ smem, const int ncols_y,
+        const int i_offset, const int col_offset, const int j_sup, const float glu_limit) {
+#if defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+    typedef tile<16, 16, int, DATA_LAYOUT_J_MAJOR> tile_C;
+#else
+    typedef tile<16,  8, int> tile_C;
+#endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+    constexpr int warp_size     = ggml_cuda_get_physical_warp_size();
+    constexpr int nwarps        = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
+    constexpr int I             = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
+    constexpr int rows_per_warp = ggml_cuda_mmq_get_rows_per_warp(type, J, fallback, prec_src1);
+    constexpr int ntx           = rows_per_warp / tile_C::I;
+
+    const int i0 = (threadIdx.y / ntx) * (ntx * tile_C::I);
+
+#pragma unroll
+    for (int j0 = 0; j0 < J; j0 += ntx * tile_C::J) {
+#pragma unroll
+        for (int n = 0; n < ntx; ++n) {
+#pragma unroll
+            for (int l = 0; l < tile_C::ne; ++l) {
+                const int j = j0 + (threadIdx.y % ntx) * tile_C::J + tile_C::get_j(l);
+                if (j >= j_sup) {
+                    continue;
+                }
+                const int i = i0 + n * tile_C::I + tile_C::get_i(l);
+                float out_val = sum[(j0 / tile_C::J + n) * tile_C::ne + l];
+                if (glu_limit > 0.0f) {
+                    const float r = out_val <= 0.0f ? 0.0f : fmaxf(tanhf(out_val / glu_limit) * glu_limit, 0.0f);
+                    out_val = r * r;
+                }
+                smem[j * (I + 1) + i] = out_val;
+            }
+        }
+    }
+    __syncthreads();
+
+    if constexpr (warp_size == 32 && I % 32 == 0) {
+        constexpr int nsub = I / 32;
+        for (int col = threadIdx.y; col < j_sup; col += nwarps) {
+            const int compact_col = col_offset + col;
+#pragma unroll
+            for (int s = 0; s < nsub; ++s) {
+                const int row_global = i_offset + s * 32 + threadIdx.x;
+                const int k_block    = row_global / QK8_1_MMQ;
+                const int sub_in_128 = (row_global % QK8_1_MMQ) / 32;
+                const float v = smem[col * (I + 1) + s * 32 + threadIdx.x];
+                float amax = fabsf(v);
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1) {
+                    amax = fmaxf(amax, ggml_cuda_shfl_xor(amax, off, warp_size));
+                }
+                const float  d     = amax > 0.0f ? amax / 127.0f : 0.0f;
+                const float  d_inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+                const int8_t q     = (int8_t) roundf(v * d_inv);
+                const int64_t ib   = (int64_t) k_block * ncols_y + compact_col;
+                dst_q8[ib].qs[sub_in_128 * 32 + threadIdx.x] = q;
+                if (threadIdx.x == 0) {
+                    dst_q8[ib].d4[sub_in_128] = d;
+                }
+            }
+        }
+    } else {
+        __trap();
+    }
+}
+
 // Writes the sums of a tile to dst, a tensor of type type_dst, with the write-back of the data layout of the config.
 template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fusion, ggml_type type_dst>
 static __device__ __forceinline__ void ggml_cuda_mmq_write_back(
@@ -474,7 +544,8 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         const float * __restrict__ y_scale, const ggml_glu_op glu_op, const float glu_limit,
         const float * __restrict__ x_scale, const float * __restrict__ gate_scale,
         const int stride_row_x, const int ncols_y, const int stride_col_dst,
-        const int tile_x_i_max, const int tile_y_j_sup, const int kb0_start, const int kb0_stop, const ggml_type type_dst) {
+        const int tile_x_i_max, const int tile_y_j_sup, const int kb0_start, const int kb0_stop, const ggml_type type_dst,
+        const int i_offset = 0, const int col_offset = 0) {
     static_assert(!(fixup && has_fusion), "the fused gate/up path does not split K");
     static_assert(!(fallback && has_fusion), "the fused gate/up path needs nrows_x % 128 == 0");
 
@@ -558,8 +629,17 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                 sum, ids_dst, (nv_bfloat16 *) dst + offset_dst, y_scale, stride_col_dst, tile_x_i_max, tile_y_j_sup,
                 glu_op, glu_limit, x_scale, gate_scale);
             break;
+        case GGML_TYPE_Q8_1:
+            if constexpr (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).use_mma_data_layout() && !has_fusion && !fallback) {
+                ggml_cuda_mmq_write_back_mma_q8_1<type, J, fallback, prec_src1>(
+                    sum, (block_q8_1_mmq *) dst, (float *) (data_mul_mat_q + J), ncols_y,
+                    i_offset, col_offset, tile_y_j_sup, glu_limit);
+            } else {
+                __trap();
+            }
+            break;
         default:
-            __trap(); // the host code allows F32 and BF16 results only
+            __trap(); // the host code allows F32, BF16, and prequantized Q8_1 results only
     }
 }
 
@@ -708,7 +788,9 @@ static __global__ void mul_mat_q(
 
         offset_y       += col_low * (sizeof(block_q8_1_mmq)/sizeof(int));
         offset_y_scale += col_low;
-        offset_dst     += it*I_dst;
+        if (type_dst != GGML_TYPE_Q8_1) {
+            offset_dst += it*I_dst;
+        }
 
         const float * y_scale_tile = type == GGML_TYPE_NVFP4 && y_scale ? y_scale + offset_y_scale : nullptr;
 
@@ -724,7 +806,7 @@ static __global__ void mul_mat_q(
         mul_mat_q_process_tile<type, J, fallback, fixup, prec_src1, has_fusion>
             (x, x_gate, offset_x, y + offset_y, ids_dst_shared, dst, offset_dst, tmp_fixup, y_scale_tile,
              glu_op, glu_limit, x_scale_tile, gate_scale_tile, stride_row_x, ncols_y, stride_col_dst,
-             tile_x_i_max, col_high - col_low, 0, blocks_per_ne00.z, type_dst);
+             tile_x_i_max, col_high - col_low, 0, blocks_per_ne00.z, type_dst, it * I_dst, col_low);
         return;
     }
 

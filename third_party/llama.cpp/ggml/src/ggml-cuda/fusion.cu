@@ -2437,7 +2437,7 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         if (ggml_cuda_match_mmid_softcap_relu_sqr(cgraph, i, act_limit)) {
             ggml_tensor * mm  = cgraph->nodes[i];
             ggml_tensor * sqr = cgraph->nodes[i + 5];
-            const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+            const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
             const int64_t ne12 = mm->src[1]->ne[2];
             const int out_idx = i + 5;
             if (!ggml_cuda_should_use_mmq_few(mm->src[0], mm->src[1], mm->src[2], sqr, cc) &&
@@ -2445,9 +2445,13 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 ggml_cuda_should_use_mmq(mm->src[0]->type, cc, ne12, mm->src[0]->ne[2]) &&
                 ggml_cuda_check_fusion_memory_ranges(cgraph, i, 6, &out_idx, 1)) {
                 ggml_cuda_mm_fusion_args_host fusion{};
-                fusion.act_limit = act_limit;
+                fusion.act_limit    = act_limit;
+                fusion.dst_q8_1_mmq = sqr->extra == ggml_cuda_mmq_prequant_q8_1_tag();
                 ggml_cuda_mul_mat_q(*cuda_ctx, mm->src[0], mm->src[1], mm->src[2], sqr, &fusion);
                 return 5;
+            }
+            if (sqr->extra == ggml_cuda_mmq_prequant_q8_1_tag()) {
+                sqr->extra = nullptr;
             }
         }
     }
@@ -2969,7 +2973,7 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         if (ggml_cuda_match_mmid_softcap_relu_sqr(cgraph, i, act_limit)) {
             ggml_tensor * mm  = cgraph->nodes[i];
             ggml_tensor * sqr = cgraph->nodes[i + 5];
-            const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+            const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
             const int64_t ne12 = mm->src[1]->ne[2];
             const int out_idx = i + 5;
             if (!ggml_cuda_should_use_mmq_few(mm->src[0], mm->src[1], mm->src[2], sqr, cc) &&
@@ -2977,9 +2981,13 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 ggml_cuda_should_use_mmq(mm->src[0]->type, cc, ne12, mm->src[0]->ne[2]) &&
                 ggml_cuda_check_fusion_memory_ranges(cgraph, i, 6, &out_idx, 1)) {
                 ggml_cuda_mm_fusion_args_host fusion{};
-                fusion.act_limit = act_limit;
+                fusion.act_limit    = act_limit;
+                fusion.dst_q8_1_mmq = sqr->extra == ggml_cuda_mmq_prequant_q8_1_tag();
                 ggml_cuda_mul_mat_q(*cuda_ctx, mm->src[0], mm->src[1], mm->src[2], sqr, &fusion);
                 return 5;
+            }
+            if (sqr->extra == ggml_cuda_mmq_prequant_q8_1_tag()) {
+                sqr->extra = nullptr;
             }
         }
     }
@@ -3233,8 +3241,50 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
     }();
 
     for (int i = 0; i < cgraph->n_nodes; ++i) {
-        if (cgraph->nodes[i]->op == GGML_OP_PAD) {
+        if (cgraph->nodes[i]->op == GGML_OP_PAD || cgraph->nodes[i]->op == GGML_OP_SQR) {
             cgraph->nodes[i]->extra = nullptr;
+        }
+    }
+    // Skip quantize_mmq_q8_1 for MoE up->softcap+relu_sqr->down by writing block_q8_1_mmq directly into sqr.
+    {
+        const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+        if (amd_wmma_available(cc)) {
+            for (int i = 0; i + 6 < cgraph->n_nodes; ++i) {
+                float act_limit = 0.0f;
+                if (!ggml_cuda_match_mmid_softcap_relu_sqr(cgraph, i, act_limit)) {
+                    continue;
+                }
+                const ggml_tensor * mm   = cgraph->nodes[i];
+                ggml_tensor       * sqr  = cgraph->nodes[i + 5];
+                const ggml_tensor * down = cgraph->nodes[i + 6];
+                const int64_t ne12 = mm->src[1]->ne[2];
+                const int out_idx  = i + 5;
+                if (down->op != GGML_OP_MUL_MAT_ID ||
+                    down->src[1] != sqr || down->src[2] != mm->src[2] ||
+                    (sqr->flags & GGML_TENSOR_FLAG_OUTPUT) ||
+                    ggml_node_get_use_count(cgraph, i + 5) != 1 ||
+                    sqr->type != GGML_TYPE_F32 || sqr->ne[3] != 1 || !ggml_is_contiguous(sqr) ||
+                    sqr->ne[0] % 128 != 0 || sqr->ne[0] != down->src[0]->ne[0] ||
+                    mm->src[0]->type != GGML_TYPE_MXFP4 || down->src[0]->type != GGML_TYPE_MXFP4 ||
+                    mm->src[1]->ne[1] != 1 || mm->src[2]->ne[0] <= 1 ||
+                    ne12 <= MMVQ_MAX_BATCH_SIZE ||
+                    ggml_cuda_mmq_needs_fallback(mm->src[0]->ne[1]) ||
+                    ggml_cuda_mmq_get_prec_src1(mm->src[0]->type, ggml_prec_get_src(mm, 1), cc) != GGML_PREC_Q8 ||
+                    ggml_cuda_mmq_get_prec_src1(down->src[0]->type, ggml_prec_get_src(down, 1), cc) != GGML_PREC_Q8 ||
+                    ggml_cuda_should_use_mmq_few(mm->src[0], mm->src[1], mm->src[2], sqr, cc) ||
+                    ggml_cuda_should_use_mmq_few(down->src[0], down->src[1], down->src[2], down, cc) ||
+                    !ggml_cuda_should_use_mmq(mm->src[0]->type, cc, ne12, mm->src[0]->ne[2]) ||
+                    !ggml_cuda_should_use_mmq(down->src[0]->type, cc, ne12, down->src[0]->ne[2])) {
+                    continue;
+                }
+                (void) out_idx;
+                const size_t n_compact = size_t(sqr->ne[1]) * size_t(sqr->ne[2]);
+                const size_t req_q8_bytes = (size_t(sqr->ne[0]) / 128 * n_compact + 256) * 144;
+                if (ggml_nbytes(sqr) >= req_q8_bytes) {
+                    sqr->extra = ggml_cuda_mmq_prequant_q8_1_tag();
+                }
+                i += 5;
+            }
         }
     }
     // Skip PAD(q) when GDN chunked MMA reads unpadded q directly (prefill >= 256 tokens)

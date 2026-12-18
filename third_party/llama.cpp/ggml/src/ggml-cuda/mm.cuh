@@ -15,7 +15,13 @@ struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * shared_up = nullptr;
     const ggml_tensor * shared_gate = nullptr;
     ggml_tensor * shared_dst = nullptr;
+    bool dst_q8_1_mmq = false;
 };
+
+// Tag stored on tensor::extra when an upstream MMQ op writes block_q8_1_mmq directly into dst->data.
+inline void * ggml_cuda_mmq_prequant_q8_1_tag() {
+    return (void *) (uintptr_t) 2;
+}
 
 struct ggml_cuda_mm_fusion_args_device {
     const void * x_bias = nullptr;
