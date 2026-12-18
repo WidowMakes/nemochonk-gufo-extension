@@ -1115,7 +1115,8 @@ static __global__ void rms_norm_hc3_read_mul_f32(
         sm4[lane]      = v0;
         sm4[32 + lane] = v1;
         sm4[64 + lane] = v2;
-        ggml_cuda_syncwarp();
+        // ggml_cuda_syncwarp() is a no-op on HIP, so cross-lane LDS reads require a barrier.
+        __syncthreads();
 
         const float * sw = sw_base + 12 * lane;
         const float   x0 = w0 * sw[0] + w1 * sw[1]  + w2 * sw[2];
