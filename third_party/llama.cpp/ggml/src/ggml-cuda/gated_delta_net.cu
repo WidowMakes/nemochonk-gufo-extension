@@ -429,6 +429,23 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
     };
 }
 
+bool ggml_cuda_gated_delta_net_mma_supported_for_cache(int device, const ggml_tensor * dst, const float * cache_state_dst) {
+    if (cache_state_dst == nullptr || (dst->src[0]->type != GGML_TYPE_F32 && dst->src[0]->type != GGML_TYPE_BF16)) {
+        return false;
+    }
+    if (dst->src[6] != nullptr && ggml_get_op_params_i32(dst, 2) != 0) {
+        return false;
+    }
+    if (dst->src[0]->type == GGML_TYPE_BF16) {
+        ggml_cuda_gdn_mma_args<nv_bfloat16> args = ggml_cuda_gdn_mma_args_from_tensor<nv_bfloat16>(dst);
+        args.state_out = const_cast<float *>(cache_state_dst);
+        return ggml_cuda_gdn_mma_supported(device, args);
+    }
+    ggml_cuda_gdn_mma_args<float> args = ggml_cuda_gdn_mma_args_from_tensor<float>(dst);
+    args.state_out = const_cast<float *>(cache_state_dst);
+    return ggml_cuda_gdn_mma_supported(device, args);
+}
+
 bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor * dst, const ggml_cuda_gated_delta_net_fused_cache & cache) {
     const ggml_tensor * v = dst->src[2];
     if (v->ne[0] != 128 || dst->src[3]->ne[0] != 1 || ggml_get_op_params_i32(dst, 0) > 1 || dst->src[0]->type != GGML_TYPE_F32) {

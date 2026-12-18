@@ -36,6 +36,9 @@ struct ggml_cuda_gated_delta_net_prologue {
 // whether dst with these fused stores runs the kernel that takes the tokens one by one, the only one with a prologue
 bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor * dst, const ggml_cuda_gated_delta_net_fused_cache & cache);
 
+// whether dst (when state copy is fused into cache_state_dst) will take the chunked MMA kernel instead of fused input stores + serial replay
+bool ggml_cuda_gated_delta_net_mma_supported_for_cache(int device, const ggml_tensor * dst, const float * cache_state_dst);
+
 // the gdn with the fused stores and the prologue (see ggml_cuda_try_fuse_gdn_prologue)
 void ggml_cuda_op_gated_delta_net_prologue(ggml_backend_cuda_context & ctx, ggml_tensor * dst,
                                            ggml_cuda_gated_delta_net_fused_cache cache,
