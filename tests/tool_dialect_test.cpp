@@ -103,6 +103,38 @@ void TestPartialStreaming() {
   ScanMistralToolCalls(partial_close, markers, &calls, nullptr, true);
   Require(calls.size() == 1 && !calls[0].complete,
           "partial closer prefix must defer completion");
+
+  calls.clear();
+  const std::string_view trailing_escaped_bs =
+      "<[TOOL_CALLS]>write_file[ARGS]{\"path\":\"C:\\\\";
+  ScanMistralToolCalls(trailing_escaped_bs, markers, &calls, nullptr, true);
+  Require(calls.size() == 1 && calls[0].unfinished.has_value() &&
+              calls[0].unfinished->value == "C:\\",
+          "escaped trailing backslash must be preserved while streaming");
+
+  calls.clear();
+  const std::string_view trailing_dangling_bs =
+      "<[TOOL_CALLS]>write_file[ARGS]{\"path\":\"C:\\\\\\";
+  ScanMistralToolCalls(trailing_dangling_bs, markers, &calls, nullptr, true);
+  Require(calls.size() == 1 && calls[0].unfinished.has_value() &&
+              calls[0].unfinished->value == "C:\\",
+          "dangling odd trailing backslash must strip only the incomplete byte");
+
+  calls.clear();
+  const std::string_view trailing_unicode_prefix =
+      "<[TOOL_CALLS]>write_file[ARGS]{\"path\":\"abc\\\\u00";
+  ScanMistralToolCalls(trailing_unicode_prefix, markers, &calls, nullptr, true);
+  Require(calls.size() == 1 && calls[0].unfinished.has_value() &&
+              calls[0].unfinished->value == "abc\\u00",
+          "escaped backslash before u00 must not be treated as \\uXXXX");
+
+  calls.clear();
+  const std::string_view incomplete_unicode =
+      "<[TOOL_CALLS]>write_file[ARGS]{\"path\":\"abc\\u00";
+  ScanMistralToolCalls(incomplete_unicode, markers, &calls, nullptr, true);
+  Require(calls.size() == 1 && calls[0].unfinished.has_value() &&
+              calls[0].unfinished->value == "abc",
+          "incomplete \\uXXXX escape must wait for remaining hex digits");
 }
 
 void TestMalformedIgnored() {
