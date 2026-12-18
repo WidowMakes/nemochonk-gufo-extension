@@ -11,7 +11,7 @@ Gufo text-generation extension (`nemochonk`) for NemoChonk / Mistral 5 GGUF mode
 ## Source, Third-Party & Weight Licenses
 
 - **Extension source license**: `MIT` (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
-- **Vendored dependency (`third_party/llama.cpp/`)**: Trimmed inline checkout of `eauchs/llama.cpp` branch `mistral5` @ [`c6d7b7c1`](https://github.com/eauchs/llama.cpp/commit/c6d7b7c1bd1352b054218084e1d097fd0950590a) (merged `ggml-org/llama.cpp#35028` @ `80ca635e` plus PR `#35025` GDP recurrent state replay for speculative MTP), excluding networking/subprocess/test-media code (`cpp-httplib`, `sheredom/subprocess.h`, `download.cpp`, `hf-cache.cpp`, `subproc.cpp`, `mtmd` test blobs), build-time `git` calls, and the `ggml_print_backtrace` `gdb` fork.
+- **Vendored dependency (`third_party/llama.cpp/`)**: Trimmed inline checkout of `eauchs/llama.cpp` branch `mistral5` @ [`c6d7b7c1`](https://github.com/eauchs/llama.cpp/commit/c6d7b7c1bd1352b054218084e1d097fd0950590a) (merged `ggml-org/llama.cpp#35028` @ `80ca635e` plus PR `#35025` GDP recurrent state replay for speculative MTP), excluding networking/subprocess/test-media code (`cpp-httplib`, `sheredom/subprocess.h`, `download.cpp`, `hf-cache.cpp`, `subproc.cpp`, `mtmd` test blobs), build-time `git` calls, and the `ggml_print_backtrace` `gdb` fork, plus restoring `nextn_flags(ml)` combined trunk+MTP GGUF loading and graph guards in [nemochonk.cpp](third_party/llama.cpp/src/models/nemochonk.cpp) (upstream `c6d7b7c1` split-draft assumptions otherwise reject 1075-tensor combined GGUFs).
 - **Installed third-party license notices** (installed by [extension.cmake](extension.cmake) and declared in [extension.json](extension.json) `licenses[]`):
 
 | Component | License | Notice File |
@@ -69,13 +69,16 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \
 
 ### `0.2.0` (`gufo-runtime:0.43.0`, API `0.3.111`, AMD Ryzen AI MAX+ 395 / Radeon 8060S `gfx1151`)
 
-- **Clean module build & discovery**: `gufo extension install /ext-src --yes` built `gufo-ext-nemochonk.so` with zero compiler warnings across `src/*`; `gufo diagnose --section extensions --json` loads `nemochonk (0.2.0)` with `"available": true`.
-- **Unit tests** (compiled with `-std=c++20 -O2 -Wall -Wextra -Wpedantic` against `0.43.0` SDK headers and Gufo format/cache sources):
-  - `nemochonk_probe_test` (including live 55.78 GiB GGUF probe): `PASS`
-  - `nemochonk_tool_dialect_test` (metadata, unconstrained/constrained/parallel calls, streaming partial escapes `\\` / `\u00`): `PASS`
-  - `nemochonk_snapshot_pool_test` (`CaptureOwner` commit/eviction cleanup, abort cleanup, `ResourceCharge::Resize` byte accounting and exhaustion cleanup): `PASS`
-- **Registry metadata check**: `models.lock.json --check` exited `0`; `tools/registry.py check` passed.
-- **Live GPU checks pending GTT headroom on `0.43.0`**: Re-verifying HTTP streaming/reasoning/vision/v15 tools/prefix-reuse, concurrent `--sessions 2`, MTP-on vs MTP-off baseline, 16-token greedy parity vs standalone `llama-completion` (`c6d7b7c1`), and remote URL@commit `gufo extension install` requires pausing the live `8080` service (`--context 524288`, currently holding `85.71 GiB` of `125.08 GiB` GTT).
+- **Clean remote install & discovery**: `gufo extension install https://github.com/WidowMakes/nemochonk-gufo-extension.git@69246dd75326057801b3c796a863cd7d9b1dad33 --yes` built `gufo-ext-nemochonk.so` cleanly (`0` warnings in `src/*`); `gufo diagnose --section extensions --json` loads `nemochonk (0.2.0)` with `"available": true`.
+- **Live HTTP verification (`gufo serve ... --mmproj ... --speculative mtp --sessions 2 --context 16384 --reasoning-effort low`)**:
+  - `GET /v1/models`: `id: "NemoChonk Nano 95B A7B"`, `context_length: 16384`, `"input_modalities": ["text", "image"]`.
+  - Streaming + reasoning + MTP: `finish_reason: "stop"`, `23.78` tok/s decode (`draft_n_accepted: 111/207`), `[THINK]` split to `delta.reasoning_content`, `ResourceLedger` `private_state` accounting active (`309,412,044` bytes tracked).
+  - Tool calling (`nemochonk-v15`): `tool_choice` forced `get_weather` emitted `finish_reason: "tool_calls"` with `{"city":"Paris","unit":"celsius"}`; `tool_choice: "auto"` + `[TOOL_RESULTS]` continuation returned `"The current temperature in Paris is **18°C**."`.
+  - Lazy vision encoding (`--mmproj` + MTP): turn 1 (`39` prompt tokens, `72.16` pp / `30.03` tg, `46/60` draft accepted) answered `"The top half is **red**, and the bottom half is **blue**."`; turn 2 hit prefix cache (`cache_n: 39`, `27` new prompt tokens at `144.03` pp) and replied `"Red"`.
+  - Concurrent `--sessions 2` + `max_tokens=16` truncation + reuse: concurrent sessions A & B returned `ALPHA_OK` (`cache_n: 245`, `20.01` tok/s, `20/51` draft accepted) and `BETA_OK` (`cache_n: 205`, `21.81` tok/s, `24/51` draft accepted) with zero slot wipe or `mtp_pending` leakage.
+- **Prior unit tests (compiled on `8357adb`, unchanged across `src/` and `tests/` in `69246dd`)**: `nemochonk_probe_test`, `nemochonk_tool_dialect_test`, and `nemochonk_snapshot_pool_test` (`PASS`).
+- **Registry metadata check**: `models.lock.json --check` exited `0`; `tools/registry.py check`, `index`, `registry_test.py`, and `verify nemochonk` pass.
+- **Remaining GPU checks pending quiet window**: `gufo bench` MTP-on vs `--speculative none` comparison and 16-token greedy parity vs standalone `llama-completion` (`c6d7b7c1`) await pausing the live `8080` service (`gufo-nemochonk-95b-a7b.service`, `context_length: 524288`).
 
 ### Prior `0.1.1` Runtime Verification (`gufo-runtime:edge`, `7e35ffe`, API `0.3.74`)
 
@@ -113,10 +116,10 @@ Measured in `0.1.1` on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 125 GiB 
 - **Platforms**: Linux `x86_64` AMD `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
 - **Default & maximum context**: Default context is `32768` tokens (overridable via `--context`). On a `125 GiB` unified RAM host (`~121 GiB` GPU-addressable GTT), **`524288` (512k) is the practical context ceiling** because llama.cpp reserves `~20.24 GiB` of compute scratch at `512k` alongside weights (`55.78 GiB`), `mmproj` (`3.14 GiB`), and KV/recurrent state (`~85.71 GiB` total GTT); **`1048576` (1M) would require `~108 GiB` GTT** and overflows once compute buffers and OS headroom are added.
 - **Reasoning toggle**: NemoChonk / Mistral 5 does not support a `--think off` mode; minimum reasoning effort is `low` (mapped from `reasoning.enabled = false`).
-- **Pending `0.2.0` live GPU checks**: Re-verifying `0.2.0` live on `gufo-runtime:0.43.0` (`--sessions 2`, MTP-on vs MTP-off baseline, HTTP streaming/lazy-vision/tools/prefix-reuse, `llama-completion` 16-token greedy parity) awaits a quiet window to pause the live `8080` service.
+- **Pending `0.2.0` live GPU checks**: `gufo bench` MTP-on vs `--speculative none` baseline and 16-token greedy parity vs standalone `llama-completion` (`c6d7b7c1`) await a quiet window to pause the live `8080` service.
 
 ## Release History
 
-- `0.2.0` (unreleased branch `feat/nemochonk-upstream-ready`): Remediated Neon review blockers (`CaptureOwner` pool cleanup & direct `ResourceLedger` byte accounting, `mtp_pending` snapshot/prefill isolation, `n_draft==0` fallback token emission, `--sessions > 1` slot stashing & resource claim sizing, checked `llama_memory_seq_rm` / logits rollback), deferred vision encoding (`mtmd_encode_chunk`) to uncached `Prefill` spans, raised default context to `32768`, fixed streaming `\\` / `forced_tool_name` / tool argument JSON-escaping, removed `~Engine()` `llama_backend_free()` and `-Wmissing-field-initializers` warnings, re-vendored & trimmed `eauchs/llama.cpp@c6d7b7c1` (`80ca635e` + `#35025`), disabled `git`/`gdb` invocations, and added full third-party license notices + `nemochonk_snapshot_pool_test`.
+- `0.2.0` (unreleased branch `feat/nemochonk-upstream-ready`): Remediated Neon review blockers (`CaptureOwner` pool cleanup & direct `ResourceLedger` byte accounting, `mtp_pending` snapshot/prefill isolation, `n_draft==0` fallback token emission, `--sessions > 1` slot stashing & resource claim sizing, checked `llama_memory_seq_rm` / logits rollback), deferred vision encoding (`mtmd_encode_chunk`) to uncached `Prefill` spans, raised default context to `32768`, fixed streaming `\\` / `forced_tool_name` / tool argument JSON-escaping, removed `~Engine()` `llama_backend_free()` and `-Wmissing-field-initializers` warnings, re-vendored & trimmed `eauchs/llama.cpp@c6d7b7c1` (`80ca635e` + `#35025`) with restored combined trunk+MTP GGUF loading (`nextn_flags`), disabled `git`/`gdb` invocations, and added full third-party license notices + `nemochonk_snapshot_pool_test`.
 - `0.1.1`: Added HTTP short/long/vision/cache performance measurements on Strix Halo (`gfx1151`).
 - `0.1.0`: Initial release (NemoChonk Nano 95B-A7B MXFP4-MTP, BF16 Pixtral vision, Mistral v15 tools, prefix cache reuse).
