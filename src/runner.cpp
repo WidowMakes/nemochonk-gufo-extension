@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -35,11 +36,14 @@
 #include "mtmd-helper.h"
 #include "mtmd.h"
 #include "probe.hpp"
+#include "snapshot_pool.hpp"
 #include "speculative.h"
 #include "tool_dialect.hpp"
 
 namespace gufo::models::nemochonk {
 namespace {
+
+static_assert(std::is_same_v<llama_token, std::int32_t>);
 
 constexpr std::string_view kModelId = "NemoChonk-Nano-95B";
 constexpr std::string_view kStateAbi = "nemochonk-llama-v2";
@@ -47,9 +51,6 @@ constexpr std::uint32_t kDefaultContext = 16384;
 constexpr std::uint32_t kDefaultUbatch = 2048;
 constexpr std::uint32_t kDefaultMtpMax = 3;
 constexpr std::size_t kMaxCachedImages = 16;
-constexpr std::size_t kMaxRamCheckpoints = 16;
-constexpr std::size_t kStateHandleBytes = 64;
-constexpr std::uint32_t kSnapshotHandleMagic = 0x4e435331u;  // "NCS1"
 constexpr cache::ComponentId kStateComponentId{1};
 constexpr std::string_view kMediaSentinel = "<__nemochonk_media__>";
 
@@ -141,67 +142,6 @@ struct NemochonkImageContext final : ext::TextPromptContext {
   std::string mmproj_identity;
 };
 
-struct Snapshot {
-  std::size_t position{0};
-  std::vector<std::uint8_t> ctx_state;
-  std::vector<std::uint8_t> dft_state;
-  std::vector<std::uint8_t> spec_state;
-  std::vector<float> logits;
-  std::optional<llama_token> mtp_pending;
-  llama_tokens prompt_tokens;
-
-  [[nodiscard]] std::size_t bytes() const noexcept {
-    return ctx_state.size() + dft_state.size() + spec_state.size() +
-           logits.size() * sizeof(float) +
-           prompt_tokens.size() * sizeof(llama_token);
-  }
-};
-
-struct SnapshotHandle {
-  std::uint32_t magic{kSnapshotHandleMagic};
-  std::uint32_t reserved{0};
-  std::uint64_t id{0};
-  std::uint64_t position{0};
-};
-static_assert(sizeof(SnapshotHandle) <= kStateHandleBytes);
-
-struct SnapshotPool {
-  std::mutex mutex;
-  std::uint64_t next_id{1};
-  std::size_t total_bytes{0};
-  std::size_t budget_bytes{0};
-  std::unordered_map<std::uint64_t, std::shared_ptr<const Snapshot>> entries;
-
-  std::uint64_t Insert(std::shared_ptr<const Snapshot> snap) {
-    const std::lock_guard lock(mutex);
-    const std::size_t snap_bytes = snap->bytes();
-    if (budget_bytes > 0 && !entries.empty() &&
-        total_bytes + snap_bytes > budget_bytes) {
-      throw cache::ResourceExhausted();
-    }
-    const std::uint64_t id = next_id++;
-    entries.emplace(id, std::move(snap));
-    total_bytes += snap_bytes;
-    return id;
-  }
-
-  std::shared_ptr<const Snapshot> Lookup(std::uint64_t id) {
-    const std::lock_guard lock(mutex);
-    const auto it = entries.find(id);
-    return it == entries.end() ? nullptr : it->second;
-  }
-
-  void Erase(std::uint64_t id) noexcept {
-    const std::lock_guard lock(mutex);
-    const auto it = entries.find(id);
-    if (it != entries.end()) {
-      const std::size_t snap_bytes = it->second->bytes();
-      total_bytes = total_bytes >= snap_bytes ? total_bytes - snap_bytes : 0;
-      entries.erase(it);
-    }
-  }
-};
-
 struct CachedImage {
   std::string key;
   std::shared_ptr<const std::vector<float>> embd;
@@ -223,6 +163,8 @@ struct Engine {
   std::size_t vocab_size{0};
   std::size_t n_embd_inp{0};
   std::uint64_t model_bytes{0};
+  std::size_t per_request_state_bytes{0};
+  std::size_t temporary_scratch_bytes{0};
   std::string reasoning_effort{"high"};
   std::string kv_type_name{"f16"};
   std::string mmproj_fingerprint;
@@ -255,7 +197,6 @@ struct Engine {
       llama_model_free(model);
       model = nullptr;
     }
-    llama_backend_free();
   }
 
   std::shared_ptr<const std::vector<float>> LookupImageEmbd(
@@ -337,7 +278,6 @@ std::shared_ptr<Snapshot> CaptureLiveSnapshotLocked(
   auto snap = std::make_shared<Snapshot>();
   snap->position = slot.position;
   snap->logits = slot.logits;
-  snap->mtp_pending = slot.mtp_pending;
   snap->prompt_tokens = slot.prompt_tokens;
   if (snap->prompt_tokens.size() > slot.position) {
     snap->prompt_tokens.resize(slot.position);
@@ -394,13 +334,20 @@ void ApplySnapshotLocked(Engine& engine, const Snapshot& snap) {
   }
 }
 
+void StashActiveSlotLocked(Engine& engine) {
+  if (engine.active_slot == nullptr) {
+    return;
+  }
+  if (engine.active_slot->position > 0 && !engine.active_slot->failed) {
+    engine.active_slot->stashed_snapshot =
+        CaptureLiveSnapshotLocked(engine, *engine.active_slot);
+  }
+  engine.active_slot = nullptr;
+}
+
 void EnsureSlotActiveLocked(Engine& engine, NemochonkSlot& slot) {
   if (engine.active_slot != nullptr && engine.active_slot != &slot) {
-    if (engine.active_slot->position > 0 && !engine.active_slot->failed) {
-      engine.active_slot->stashed_snapshot =
-          CaptureLiveSnapshotLocked(engine, *engine.active_slot);
-    }
-    engine.active_slot = nullptr;
+    StashActiveSlotLocked(engine);
   }
   if (slot.needs_restore_apply) {
     if (!slot.pending_restore) {
@@ -571,7 +518,7 @@ class NemochonkAdapter final : public cache::Adapter {
     }
     s.position = s.pending_restore->position;
     s.logits = s.pending_restore->logits;
-    s.mtp_pending = s.pending_restore->mtp_pending;
+    s.mtp_pending.reset();
     s.prompt_tokens = s.pending_restore->prompt_tokens;
     s.image_ctx.reset();
     s.needs_restore_apply = true;
@@ -736,12 +683,17 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
     return {
         .resident_weights_bytes = engine_->model_bytes,
         .state_capacity_bytes = capacity,
-        .per_request_state_bytes = 0,
-        .temporary_scratch_bytes = 0,
+        .per_request_state_bytes = engine_->per_request_state_bytes,
+        .temporary_scratch_bytes = engine_->temporary_scratch_bytes,
         .retained_snapshot_capacity_bytes =
             std::min(ext::HostSnapshotBudgetBytes(), std::size_t{2} << 30),
         .retained_snapshot_ceiling_bytes = ext::HostSnapshotCeilingBytes(),
         .requires_device_runtime_lock = true,
+        .prompt_state_bytes_per_token = std::nullopt,
+        .prompt_admission_budget_bytes = std::nullopt,
+        .prompt_admission_available_bytes = {},
+        .demand_mapped_state_bytes = std::nullopt,
+        .expert_cache = {},
     };
   }
 
@@ -851,73 +803,21 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
 
   std::unique_ptr<ext::ComponentCacheResources> CreateComponentCacheResources(
       cache::ResourceLedger& ledger, std::size_t ram_bytes) const override {
-    struct Block {
-      cache::ResourceCharge pool;
-    };
-    struct CaptureOwner {
-      std::shared_ptr<SnapshotPool> pool;
-      std::vector<std::byte> handle_copy;
-      std::uint64_t handle_id{0};
-      bool committed{false};
-      ~CaptureOwner() {
-        if (!committed && handle_id != 0) {
-          pool->Erase(handle_id);
-        }
-      }
-    };
-
     auto pool = std::make_shared<SnapshotPool>();
     pool->budget_bytes = ram_bytes;
 
-    auto blocks = std::make_shared<std::vector<Block>>();
-    if (ram_bytes > 0) {
-      for (std::size_t i = 0; i < kMaxRamCheckpoints; ++i) {
-        blocks->push_back(
-            {ledger.Reserve(cache::ResourceCategory::kBackingFree,
-                            kStateHandleBytes)
-                 .Convert()});
-      }
-    }
-
     auto resources = std::make_unique<ext::ComponentCacheResources>();
-    resources->owner = blocks;
+    resources->owner = pool;
     resources->adapter =
         std::make_unique<NemochonkAdapter>(engine_, identity_, pool);
     resources->stream = [] { return std::make_unique<NullStream>(); };
-    resources->allocate = [blocks, pool](const cache::PayloadRequest& request)
+    resources->can_capture = [&ledger, pool](
+                                 std::span<const cache::PayloadRequest>) {
+      return pool->CanCapture(ledger);
+    };
+    resources->allocate = [&ledger, pool](const cache::PayloadRequest& request)
         -> cache::ComponentCaptureBuffer {
-      if (pool->budget_bytes == 0 ||
-          request.bytes > kStateHandleBytes) {
-        throw cache::ResourceExhausted();
-      }
-      for (auto& block : *blocks) {
-        if (block.pool.Info().category != cache::ResourceCategory::kBackingFree) {
-          continue;
-        }
-        auto reservation = std::make_shared<cache::ResourceReservation>(
-            block.pool.ReserveBacking(request.category));
-        auto owner = std::make_shared<CaptureOwner>();
-        owner->pool = pool;
-        owner->handle_copy.resize(request.bytes);
-        const std::span<std::byte> bytes(owner->handle_copy);
-        return {bytes,
-                [reservation, owner]() {
-                  if (owner->handle_copy.size() >= sizeof(SnapshotHandle)) {
-                    SnapshotHandle h{};
-                    std::memcpy(&h, owner->handle_copy.data(), sizeof(h));
-                    if (h.magic == kSnapshotHandleMagic) {
-                      owner->handle_id = h.id;
-                    }
-                  }
-                  owner->committed = true;
-                  std::shared_ptr<const void> alias(
-                      owner, owner->handle_copy.data());
-                  return cache::Payload::Committed(reservation->Convert(),
-                                                   std::move(alias));
-                },
-                owner.get()};
-      }
-      throw cache::ResourceExhausted();
+      return MakePrivateCaptureBuffer(ledger, pool, request);
     };
     resources->staging = [](std::size_t size) {
       auto data = std::make_shared<std::vector<std::uint8_t>>(size);
@@ -942,10 +842,11 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
   void PreparePrefixReuse(
       ext::TextRunnerState& state,
       std::span<const ext::TextRunnerToken> prefix) const override {
-    const auto& slot = RequireSlot(state);
+    auto& slot = RequireSlot(state);
     if (slot.position != prefix.size()) {
       throw std::logic_error("nemochonk reused prefix position mismatch");
     }
+    slot.mtp_pending.reset();
   }
 
   ext::TextPrefillStep Prefill(ext::TextRunnerState& state,
@@ -953,6 +854,7 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
                                std::size_t offset,
                                std::size_t max_input_tokens) const override {
     auto& slot = RequireSlot(state);
+    slot.mtp_pending.reset();
     if (offset != slot.position) {
       throw std::logic_error("nemochonk prefill offset mismatch");
     }
@@ -988,10 +890,14 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
 
     const std::lock_guard lock(engine_->mutex);
     if (offset == 0) {
+      if (engine_->active_slot != nullptr && engine_->active_slot != &slot) {
+        StashActiveSlotLocked(*engine_);
+      }
       llama_memory_clear(llama_get_memory(engine_->ctx), true);
       if (engine_->ctx_dft) {
         llama_memory_clear(llama_get_memory(engine_->ctx_dft), true);
       }
+      slot.logits.clear();
       slot.mtp_pending.reset();
       slot.prompt_tokens.clear();
       slot.stashed_snapshot.reset();
@@ -1166,7 +1072,9 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
       }
       const llama_token t = sample(slot.logits.data());
       const bool done = emit(t, slot.logits.data());
+      slot.logits.clear();
       if (step.stop) {
+        slot.mtp_pending.reset();
         return step;
       }
       slot.mtp_pending = t;
@@ -1178,6 +1086,7 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
     const llama_token q = *slot.mtp_pending;
     const std::size_t P = slot.position;
     if (P >= engine_->context) {
+      slot.mtp_pending.reset();
       step.stop = true;
       return step;
     }
@@ -1186,10 +1095,49 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
     const int n_draft = static_cast<int>(std::min<std::size_t>(
         {engine_->mtp_n_max, avail > 1 ? avail - 1 : 0, remaining_budget}));
 
-    if (n_draft <= 0) {
+    const auto rollback_seq = [&](llama_pos rm_from, std::uint16_t accept_n,
+                                  const char* where) {
+      if (!llama_memory_seq_rm(llama_get_memory(engine_->ctx), 0, rm_from,
+                               -1)) {
+        slot.failed = true;
+        slot.logits.clear();
+        throw std::runtime_error(std::string("ctx seq_rm failed in ") + where);
+      }
+      if (engine_->ctx_dft &&
+          !llama_memory_seq_rm(llama_get_memory(engine_->ctx_dft), 0, rm_from,
+                               -1)) {
+        slot.failed = true;
+        slot.logits.clear();
+        throw std::runtime_error(std::string("ctx_dft seq_rm failed in ") +
+                                 where);
+      }
+      common_speculative_accept(engine_->spec, 0, accept_n);
+    };
+
+    const auto advance_and_maybe_emit = [&]() -> ext::TextDecodeStep {
       EvalSingleTokenLocked(slot, q);
       slot.mtp_pending.reset();
+      if (step.selections.empty()) {
+        if (slot.position >= engine_->context) {
+          slot.logits.clear();
+          step.stop = true;
+          return step;
+        }
+        if (slot.logits.empty()) {
+          throw std::logic_error("nemochonk DecodeStep missing fallback logits");
+        }
+        const llama_token next = sample(slot.logits.data());
+        emit(next, slot.logits.data());
+        slot.logits.clear();
+        if (!step.stop) {
+          slot.mtp_pending = next;
+        }
+      }
       return step;
+    };
+
+    if (n_draft <= 0) {
+      return advance_and_maybe_emit();
     }
 
     llama_tokens draft;
@@ -1207,13 +1155,12 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
     if (!llama_memory_seq_rm(llama_get_memory(engine_->ctx_dft), 0,
                              static_cast<llama_pos>(P), -1)) {
       slot.failed = true;
+      slot.logits.clear();
       throw std::runtime_error("ctx_dft seq_rm before verify failed");
     }
 
     if (draft.empty()) {
-      EvalSingleTokenLocked(slot, q);
-      slot.mtp_pending.reset();
-      return step;
+      return advance_and_maybe_emit();
     }
 
     common_batch vbatch(engine_->ctx);
@@ -1253,12 +1200,8 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
         slot.prompt_tokens.push_back(t);
         const bool done = emit(t, logits_k);
         if (step.stop) {
-          const llama_pos rm_from = static_cast<llama_pos>(P + 1 + k);
-          llama_memory_seq_rm(llama_get_memory(engine_->ctx), 0, rm_from, -1);
-          llama_memory_seq_rm(llama_get_memory(engine_->ctx_dft), 0, rm_from,
-                              -1);
-          common_speculative_accept(engine_->spec, 0,
-                                    static_cast<uint16_t>(k));
+          rollback_seq(static_cast<llama_pos>(P + 1 + k),
+                       static_cast<std::uint16_t>(k), "stop");
           slot.position = P + 1 + k;
           slot.prompt_tokens.resize(slot.position);
           slot.logits.clear();
@@ -1266,26 +1209,28 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
           return step;
         }
         if (done) {
-          const llama_pos rm_from = static_cast<llama_pos>(P + 2 + k);
           if (k + 1 < draft.size()) {
-            llama_memory_seq_rm(llama_get_memory(engine_->ctx), 0, rm_from, -1);
-            llama_memory_seq_rm(llama_get_memory(engine_->ctx_dft), 0, rm_from,
-                                -1);
+            rollback_seq(static_cast<llama_pos>(P + 2 + k),
+                         static_cast<std::uint16_t>(k + 1), "max_tokens");
+          } else {
+            common_speculative_accept(engine_->spec, 0,
+                                      static_cast<std::uint16_t>(k + 1));
           }
           const float* next_logits =
               llama_get_logits_ith(engine_->ctx, static_cast<int32_t>(k + 1));
+          if (!next_logits) {
+            slot.failed = true;
+            slot.logits.clear();
+            throw std::runtime_error("llama_get_logits_ith next null");
+          }
           slot.logits.assign(next_logits, next_logits + vocab);
-          common_speculative_accept(engine_->spec, 0,
-                                    static_cast<uint16_t>(k + 1));
           slot.position = P + 2 + k;
           slot.mtp_pending.reset();
           return step;
         }
       } else {
-        const llama_pos rm_from = static_cast<llama_pos>(P + 1 + k);
-        llama_memory_seq_rm(llama_get_memory(engine_->ctx), 0, rm_from, -1);
-        llama_memory_seq_rm(llama_get_memory(engine_->ctx_dft), 0, rm_from, -1);
-        common_speculative_accept(engine_->spec, 0, static_cast<uint16_t>(k));
+        rollback_seq(static_cast<llama_pos>(P + 1 + k),
+                     static_cast<std::uint16_t>(k), "reject");
         slot.position = P + 1 + k;
         slot.logits.clear();
         emit(t, logits_k);
@@ -1549,6 +1494,11 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
         inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
         break;
     }
+    if (!request.forced_tool_name.empty() &&
+        request.tool_choice != ext::ChatRequest::ToolChoice::kNone) {
+      inputs.tool_choice.mode = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+      inputs.tool_choice.allowed = {request.forced_tool_name};
+    }
 
     for (const auto& t : request.tools) {
       common_chat_tool ct;
@@ -1594,11 +1544,13 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
             cm.content_parts.push_back({
                 .type = "text",
                 .text = m.content.substr(cursor, off - cursor),
+                .name = {},
             });
           }
           cm.content_parts.push_back({
               .type = "media_marker",
               .text = std::string(kMediaSentinel),
+              .name = {},
           });
           if (images_out) {
             images_out->push_back(img.bytes);
@@ -1609,6 +1561,7 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
           cm.content_parts.push_back({
               .type = "text",
               .text = m.content.substr(cursor),
+              .name = {},
           });
         }
       }
@@ -1625,9 +1578,8 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
           std::string args = "{";
           for (std::size_t i = 0; i < tc.arguments.size(); ++i) {
             if (i > 0) args += ',';
-            args += '"';
-            args += tc.arguments[i].name;
-            args += "\":";
+            args += json::Value(tc.arguments[i].name).dump();
+            args += ':';
             if (tc.arguments[i].is_string) {
               args += json::Value(tc.arguments[i].value).dump();
             } else {
@@ -1730,7 +1682,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       mmproj_fingerprint = core::GgufIdentityHex(*mm_reader);
     }
 
-    llama_backend_init();
+    static std::once_flag backend_once;
+    std::call_once(backend_once, [] { llama_backend_init(); });
     auto engine = std::make_shared<Engine>();
     engine->ubatch = ubatch;
     engine->context =
@@ -1836,6 +1789,16 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
                     options.vision_model_path);
       }
     }
+
+    engine->per_request_state_bytes =
+        llama_state_seq_get_size(engine->ctx, 0) +
+        (engine->ctx_dft ? llama_state_seq_get_size(engine->ctx_dft, 0) : 0) +
+        engine->vocab_size * sizeof(float) +
+        static_cast<std::size_t>(engine->context) * sizeof(llama_token);
+    engine->temporary_scratch_bytes =
+        static_cast<std::size_t>(engine->ubatch) * engine->n_embd_inp *
+            sizeof(float) +
+        engine->vocab_size * sizeof(float);
 
     Log("loaded model context=" + std::to_string(engine->context) +
         " ubatch=" + std::to_string(engine->ubatch) +

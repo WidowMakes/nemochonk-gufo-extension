@@ -159,10 +159,25 @@ class JsonArgReader {
     if (i >= text_.size()) {
       if (open != nullptr) {
         auto raw = text_.substr(*at + 1);
-        if (const auto escape = raw.rfind('\\');
-            escape != std::string_view::npos && escape + 6 > raw.size()) {
-          raw = raw.substr(0, escape);
+        std::size_t safe_end = 0;
+        for (std::size_t j = 0; j < raw.size();) {
+          if (raw[j] != '\\') {
+            ++j;
+            safe_end = j;
+          } else if (j + 1 >= raw.size()) {
+            break;  // Trailing dangling backslash.
+          } else if (raw[j + 1] == 'u') {
+            if (j + 6 > raw.size()) {
+              break;  // Incomplete \uXXXX escape.
+            }
+            j += 6;
+            safe_end = j;
+          } else {
+            j += 2;
+            safe_end = j;
+          }
         }
+        raw = raw.substr(0, safe_end);
         try {
           *open = json::parse("\"" + std::string(raw) + "\"").str();
         } catch (...) {
