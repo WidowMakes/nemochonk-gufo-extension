@@ -3176,10 +3176,11 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
         return env == nullptr || atoi(env) != 0;
     }();
 
-    // producers: the MUL of a fused RMS_NORM -> MUL, it writes q8_1 rows for MMVQ
+    // producers: the MUL of a fused RMS_NORM -> MUL, writing q8_1 rows (MMVQ) or bf16 rows (hipBLASLt prefill)
     struct producer_info {
-        int norm; // the RMS_NORM, the MUL is norm + 1
-        int last; // the last node that may read the converted rows, -1 if none
+        int norm;      // the RMS_NORM, the MUL is norm + 1
+        int last_q8;   // last node that may read q8_1 rows, -1 if none
+        int last_bf16; // last node that may read bf16 rows, -1 if none
     };
     std::unordered_map<const ggml_tensor *, producer_info> producers;
 
@@ -3194,10 +3195,10 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
 
         // only checks that do not depend on the batch size, the norm kernel checks the rest
         const int64_t ne0 = mul->ne[0];
-        if (!enabled || (mul->type != GGML_TYPE_F32 && mul->type != GGML_TYPE_BF16) || ne0 % QK8_1 != 0 || ne0 > 4*4096) {
+        if (!enabled || (mul->type != GGML_TYPE_F32 && mul->type != GGML_TYPE_BF16) || ne0 % 4 != 0 || ne0 > 4*4096) {
             continue;
         }
-        producers[mul] = { i, -1 };
+        producers[mul] = { i, -1, -1 };
     }
 
     if (producers.empty()) {
@@ -3211,23 +3212,39 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
         }
         const ggml_tensor * src0 = node->src[0];
         const ggml_tensor * src1 = node->src[1];
-        if (!ggml_is_quantized(src0->type) || !ggml_is_contiguous(src1)) {
+        if (!ggml_is_contiguous(src1)) {
             continue;
         }
         auto it = producers.find(ggml_cuda_convert_producer(src1));
-        if (it != producers.end() && j > it->second.norm + 1 && it->first->ne[0] == src1->ne[0]) {
-            it->second.last = std::max(it->second.last, ggml_cuda_convert_chain_end(cgraph, j));
+        if (it == producers.end() || j <= it->second.norm + 1 || it->first->ne[0] != src1->ne[0]) {
+            continue;
+        }
+        if (ggml_is_quantized(src0->type) && it->first->ne[0] % QK8_1 == 0) {
+            it->second.last_q8 = std::max(it->second.last_q8, ggml_cuda_convert_chain_end(cgraph, j));
+        } else if (node->op == GGML_OP_MUL_MAT && src0->type == GGML_TYPE_BF16 &&
+                   it->first->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 &&
+                   ggml_prec_get_acc(node) != GGML_PREC_F32) {
+            it->second.last_bf16 = std::max(it->second.last_bf16, ggml_cuda_convert_chain_end(cgraph, j));
         }
     }
 
     for (auto & [producer, info] : producers) {
-        if (info.last < 0) {
+        const int64_t nrows      = ggml_nrows(producer);
+        const int64_t ne0_padded = GGML_PAD(producer->ne[0], MATRIX_ROW_PADDING);
+        const size_t  q8_bytes   = info.last_q8 >= 0
+            ? (size_t) MMVQ_MAX_BATCH_SIZE * ne0_padded / QK8_1 * sizeof(block_q8_1)
+            : 0;
+        const size_t  bf16_bytes = (info.last_bf16 >= 0 && nrows > MMVQ_MAX_BATCH_SIZE)
+            ? (size_t) ggml_nelements(producer) * sizeof(nv_bfloat16)
+            : 0;
+        const size_t  nbytes     = std::max(q8_bytes, bf16_bytes);
+        if (nbytes == 0) {
             continue;
         }
-        // sized for the largest MMVQ batch, so the size does not depend on the batch size
-        const int64_t ne0_padded = GGML_PAD(producer->ne[0], MATRIX_ROW_PADDING);
-        const size_t  nbytes     = (size_t) MMVQ_MAX_BATCH_SIZE * ne0_padded/QK8_1 * sizeof(block_q8_1);
-        ggml_tensor * scratch = params->add_scratch(params->user_data, nbytes, cgraph->nodes[info.norm], cgraph->nodes[info.last]);
+        const int last = std::max(
+            info.last_q8 >= 0 ? info.last_q8 : -1,
+            bf16_bytes > 0 ? info.last_bf16 : -1);
+        ggml_tensor * scratch = params->add_scratch(params->user_data, nbytes, cgraph->nodes[info.norm], cgraph->nodes[last]);
         const_cast<ggml_tensor *>(producer)->extra = scratch;
         scratch->extra = const_cast<ggml_tensor *>(producer);
     }

@@ -2,6 +2,7 @@
 
 #include "common.cuh"
 #include "convert.cuh"
+#include "fusion.cuh"
 
 #if defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
 
@@ -140,10 +141,14 @@ static bool ggml_cuda_mul_mat_hipblaslt(
     ggml_cuda_pool_alloc<nv_bfloat16> s1_bf16_alloc(ctx.pool());
     const void * s1_ptr = src1->data;
     if (use_bf16 && src1->type == GGML_TYPE_F32) {
-        const size_t n_s1 = size_t(K) * size_t(N);
-        s1_bf16_alloc.alloc(n_s1);
-        ggml_get_to_bf16_cuda(GGML_TYPE_F32)(src1->data, s1_bf16_alloc.get(), n_s1, ctx.stream());
-        s1_ptr = s1_bf16_alloc.get();
+        if (const void * cached = ggml_cuda_convert_lookup(ctx, src1, GGML_TYPE_BF16)) {
+            s1_ptr = cached;
+        } else {
+            const size_t n_s1 = size_t(K) * size_t(N);
+            s1_bf16_alloc.alloc(n_s1);
+            ggml_get_to_bf16_cuda(GGML_TYPE_F32)(src1->data, s1_bf16_alloc.get(), n_s1, ctx.stream());
+            s1_ptr = s1_bf16_alloc.get();
+        }
     }
 
     hipblasLtHandle_t handle = nullptr;
