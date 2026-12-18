@@ -50,63 +50,32 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \
 - **Reasoning & Chat Template**: Mistral tokenizer v15 chat templating with `[THINK]` / `[/THINK]` reasoning split into `delta.reasoning_content`.
 - **Speculative Decoding**: Native `--speculative mtp` (uses embedded `blk.40` NextN layer, `n_max = 3`).
 - **Options**: `--prefill-ubatch`, `--reasoning-effort` (`low`, `high`, `max`), `--kv-type` (`f16`, `q8_0`).
-- **Tool Calling, Vision & Prefix Reuse** (implemented on `feat/nemochonk-upstream-ready`, pending build verification):
-  - Mistral v15 `nemochonk-v15` tool dialect (`[TOOL_CALLS]<name>[ARGS]<json>`)
-  - Vision via `mtmd` / `--mmproj` (`supports_vision = true`)
-  - Continuation / prefix reuse (`NemochonkAdapter` with `kPrivateState` sequence state snapshots)
+- **Tool Calling, Vision & Prefix Reuse**:
+  - Mistral v15 `nemochonk-v15` tool dialect (`[TOOL_CALLS]<name>[ARGS]<json>`, with `</call>` closer for grammar-constrained calls)
+  - Vision via `mtmd` / `--mmproj` (`supports_vision = true`, homogeneous prefill segmentation for MTP compatibility)
+  - Continuation / prefix reuse (`NemochonkAdapter` with `kPrivateState` sequence state + speculative state snapshots)
 
-## Testing & Verification Status
+## Testing & Verified Evidence
 
-Unit tests (`tests/probe_test.cpp`, `tests/tool_dialect_test.cpp`) are declared in `extension.json` and `extension.cmake` under `BUILD_TESTING` (note: standalone SDK installs force `BUILD_TESTING=OFF`; unit test binaries build when pointed at a Gufo checkout with `-DGUFO_EXTENSION_DIRS=<dir> -DBUILD_TESTING=ON`).
+Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`), `ghcr.io/gufo-org/toolboxes/gufo-runtime:edge` (`gufo version development (7e35ffe)`, Extension API `0.3.74`):
 
-### Verified Evidence (Pre-Refactor Build on Strix Halo / `gufo-nemochonk-8082`)
+- **Module build & discovery**: `gufo extension install` built `gufo-ext-nemochonk.so` cleanly (`LLAMA_BUILD_MTMD ON`, `MTMD_VIDEO OFF`); `gufo diagnose --section extensions --json` loads `nemochonk` (`0.1.0`) with `"available": true`.
+- **Unit tests**: `nemochonk_probe_test` (including live 55.78 GiB GGUF probe) and `nemochonk_tool_dialect_test` both compiled with `-std=c++20 -Wall -Wextra -Wpedantic` against upstream `gufo` `formats/gguf` + `formats/json` and exited 0. (Declared in `extension.json`/`extension.cmake` under `BUILD_TESTING`; standalone SDK installs force `BUILD_TESTING=OFF`, so full CTest runs require a `gufo` checkout.)
+- **CLI drivers** (`--speculative mtp`):
+  - `gufo prompt` (text, `-n 48 -t 0`): answered `Paris.` cleanly.
+  - `gufo prompt` (`--mmproj` + 64x64 red/blue PNG, `-n 64 -t 0`): identified top half red and bottom half blue.
+  - `gufo chat` (piped turn + EOF): answered `4` cleanly.
+  - `gufo bench` (`-p 128 -n 64 --speculative mtp`): `pp128 = 157.05` tok/s, `tg64 = 36.1438` tok/s.
+- **HTTP server** (`gufo serve ... --mmproj ... --speculative mtp --sessions 1 --context 16384 --reasoning-effort low`):
+  - `GET /v1/models`: `"input_modalities": ["text", "image"]`.
+  - Streaming chat + MTP: `21.09` tok/s (`draft_n_accepted: 71/168`), `[THINK]` split cleanly to `delta.reasoning_content`.
+  - Vision completion (`--mmproj` + MTP): `"Red on top and blue on the bottom."`, `119.31` prompt tok/s, `25.00` gen tok/s, `draft_n_accepted: 45/78`.
+  - Tool calling (`nemochonk-v15`): streaming `tool_choice: "required"` emitted 7 `delta.tool_calls` chunks (`finish_reason: "tool_calls"`); `tool_choice: "auto"` returned `get_weather({"city":"Paris","unit":"celsius"})`; `[TOOL_RESULTS]` continuation replied `"The current weather in Paris is **18°C and sunny**."`.
+  - Prefix cache reuse: turn 1 prefilled `prompt_n: 402` (`cache_n: 0`); turn 2 hit RAM cache with `cache_n: 402`, `prompt_n: 16`, `cache_restore_ms: 0.08`, `reuse: "ram"`.
+  - Cancellation & recovery: mid-stream abort after 5 chunks followed by clean completion recovery.
 
-Running `gufo serve --host 0.0.0.0 --port 8082 llm --model /models/nemochonk-nano-95b/NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf --speculative mtp --served-model-name "NemoChonk Nano 95B A7B" --sessions 1 --context 16384 --reasoning-effort low`:
+## Known Limitations
 
-- `/v1/models` returns `"NemoChonk Nano 95B A7B"` (`context_length: 16384`).
-- Streaming `POST /v1/chat/completions` (`max_tokens: 32`, `temperature: 0`) emits coherent `delta.reasoning_content` SSE chunks: `prompt_n: 21` (`126.90` prompt tok/s), `predicted_n: 32` (`24.76` gen tok/s), `draft_rounds: 12`, `draft_n: 36`, `draft_n_accepted: 19`.
-
-## Known Limitations & Pending Verification
-
-- **Pending rebuild & verification**: On branch `feat/nemochonk-upstream-ready`, rebuilding the extension via `gufo extension install` is permission-blocked in this session, so the following remain **uncompiled and unverified**:
-  - Mistral v15 `nemochonk-v15` tool calling (`tool_choice: auto`/`required`, streaming `delta.tool_calls`, `[TOOL_RESULTS]` continuation)
-  - Vision input (`--mmproj` via `mtmd`, `input_modalities: ["text", "image"]`, real image completion)
-  - Prefix reuse / continuation cache (`NemochonkAdapter` `kPrivateState` snapshots, `cache_n > 0`, cancellation/rollback)
-  - CLI runs (`gufo diagnose --section extensions --json`, `gufo prompt`, `gufo chat`, `gufo bench`) against the real GGUF
-  - Unit tests (`nemochonk_probe_test`, `nemochonk_tool_dialect_test`) in a `BUILD_TESTING=ON` Gufo checkout
 - **Registry packaging requirement**: `gufo extension install <name>` and `tools/registry.py verify` fetch with `git clone` / `git checkout --detach` without `--recurse-submodules`, so `third_party/llama.cpp` must be vendored directly as regular tracked files (not only as an uninitialized git submodule) before publishing for registry installs.
 - **Platforms**: Linux `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
 - **Release history**: `0.1.0` (pre-registry development on `feat/nemochonk-upstream-ready`).
-
-### Remaining Verification Commands
-
-```sh
-# 1. Rebuild and install updated extension .so
-podman run --rm --userns=keep-id:uid=1000,gid=1000 \
-  -v /home/andy/source/nemochonk-gufo-extension:/ext-src:ro \
-  -v /home/andy/source/gufo-extensions:/home/gufo/.local/share/gufo/extensions \
-  ghcr.io/gufo-org/toolboxes/gufo-runtime:edge \
-  gufo extension install /ext-src --yes
-
-# 2. Stop 8082 temporarily (~125 GiB GTT budget with 8080 running) and verify CLI drivers
-podman stop gufo-nemochonk-8082
-podman run --rm --userns=keep-id:uid=1000,gid=1000 --device /dev/kfd --device /dev/dri \
-  --group-add keep-groups --ulimit memlock=-1 \
-  -v /home/andy/models:/models:ro \
-  -v /home/andy/source/gufo-extensions:/home/gufo/.local/share/gufo/extensions:ro \
-  ghcr.io/gufo-org/toolboxes/gufo-runtime:edge \
-  gufo diagnose --section extensions --json
-# Repeat with: gufo prompt --model ... --mmproj ... --image ..., gufo chat, gufo bench
-
-# 3. Recreate 8082 with --mmproj and run live HTTP checks (models, streaming+MTP, tools, vision, prefix cache, cancel)
-podman rm -f gufo-nemochonk-8082
-podman run -d --name gufo-nemochonk-8082 --userns=keep-id:uid=1000,gid=1000 \
-  --device /dev/kfd --device /dev/dri --group-add keep-groups --ulimit memlock=-1 \
-  -p 8082:8082 -v /home/andy/models:/models:ro \
-  -v /home/andy/source/gufo-extensions:/home/gufo/.local/share/gufo/extensions:ro \
-  ghcr.io/gufo-org/toolboxes/gufo-runtime:edge \
-  gufo serve --host 0.0.0.0 --port 8082 llm \
-    --model /models/nemochonk-nano-95b/NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf \
-    --mmproj /models/nemochonk-nano-95b/mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf \
-    --speculative mtp --served-model-name "NemoChonk Nano 95B A7B" --sessions 1 --context 16384 --reasoning-effort low
-```
