@@ -4,7 +4,7 @@ Gufo text-generation extension (`nemochonk`) for NemoChonk / Mistral 5 GGUF mode
 
 ## Maintainers & Support
 
-- **Maintainers**: `gufo-nemochonk` contributors (GitHub handle TBD prior to public registry submission)
+- **Maintainers**: `@widowmakes` (https://github.com/WidowMakes/nemochonk-gufo-extension)
 - **Supported platforms**: `linux` (`x86_64`, AMD ROCm/HIP `gfx1151`)
 - **Supported Gufo revisions**: Built against `gufo` extension API `>= 0.3.74` (`ghcr.io/gufo-org/toolboxes/gufo-runtime:edge`, `gufo version development (7e35ffe)`). Note: SDK `GufoExtension.cmake` enforces same `MAJOR.MINOR` API compatibility at install/build time.
 
@@ -73,4 +73,4 @@ Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`), `ghcr.io/gufo-org/
 ## Known Limitations
 
 - **Platforms**: Linux `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
-- **Release history**: `0.1.0` (pre-registry development on `feat/nemochonk-upstream-ready`).
+- **Release history**: `0.1.0` — Initial release (NemoChonk Nano 95B-A7B MXFP4-MTP, BF16 Pixtral vision, Mistral v15 tools, prefix cache reuse).
