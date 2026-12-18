@@ -422,8 +422,27 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
             v_active = (int) vp->src[0]->ne[0];
         }
     }
+    const T * q_ptr = (const T *) q->data;
+    int q_stride_r = 1;
+    int64_t sq2_q = (int64_t) (q->nb[2] / sizeof(T));
+    int64_t sq3_q = (int64_t) (q->nb[3] / sizeof(T));
+    const ggml_tensor * qp = q;
+    while (qp != nullptr && (qp->op == GGML_OP_RESHAPE || qp->op == GGML_OP_VIEW) && qp->view_src != nullptr) {
+        if (qp->nb[0] != sizeof(T)) {
+            qp = nullptr;
+            break;
+        }
+        qp = qp->view_src;
+    }
+    if (qp != nullptr && qp->op == GGML_OP_PAD && qp->extra == (const void *) (uintptr_t) 1 && qp->src[0] != nullptr) {
+        const ggml_tensor * q_unpad = qp->src[0];
+        q_ptr      = (const T *) q_unpad->data;
+        q_stride_r = (int) qp->ne[2];
+        sq2_q      = (int64_t) (q_unpad->nb[3] / sizeof(T));
+        sq3_q      = (v->ne[2] / q_stride_r) * sq2_q;
+    }
     return {
-        (const T *) q->data,
+        q_ptr,
         (const T *) k->data,
         (const T *) v->data,
         (const float *) g->data,
@@ -445,8 +464,11 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
         (int64_t) (beta->nb[1] / sizeof(float)),
         (int64_t) (beta->nb[2] / sizeof(float)),
         (int64_t) (beta->nb[3] / sizeof(float)),
+        sq2_q,
+        sq3_q,
         1.0f / sqrtf((float) S_v),
         v_active,
+        q_stride_r,
         g->ne[0] == 1 && ggml_get_op_params_i32(dst, 0) < v->ne[2] && S_v == 128 && q->ne[0] == 128,
     };
 }

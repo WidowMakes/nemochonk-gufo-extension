@@ -3232,6 +3232,61 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
         return env == nullptr || atoi(env) != 0;
     }();
 
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        if (cgraph->nodes[i]->op == GGML_OP_PAD) {
+            cgraph->nodes[i]->extra = nullptr;
+        }
+    }
+    // Skip PAD(q) when GDN chunked MMA reads unpadded q directly (prefill >= 256 tokens)
+    std::unordered_map<const ggml_tensor *, int> node_idx_map;
+    node_idx_map.reserve(cgraph->n_nodes);
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        node_idx_map[cgraph->nodes[i]] = i;
+    }
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        const ggml_tensor * gdn = cgraph->nodes[i];
+        if (gdn->op != GGML_OP_GATED_DELTA_NET || gdn->type != GGML_TYPE_F32 ||
+            (gdn->flags & GGML_TENSOR_FLAG_OUTPUT) ||
+            gdn->src[0]->type != GGML_TYPE_F32 || gdn->src[0]->ne[0] != 128 ||
+            gdn->src[2]->ne[0] != 128 || gdn->src[2]->ne[2] < 256 || gdn->src[3]->ne[0] != 1 ||
+            (gdn->src[6] != nullptr && ggml_get_op_params_i32(gdn, 2) != 0)) {
+            continue;
+        }
+        const ggml_tensor * q = gdn->src[0];
+        if (q->op != GGML_OP_RESHAPE || q->view_src == nullptr || q->nb[0] != sizeof(float)) {
+            continue;
+        }
+        auto it_r = node_idx_map.find(q);
+        if (it_r == node_idx_map.end() || ggml_node_get_use_count(cgraph, it_r->second) != 1) {
+            continue;
+        }
+        ggml_tensor * qp = q->view_src;
+        if (qp->op != GGML_OP_PAD || (qp->flags & GGML_TENSOR_FLAG_OUTPUT) || qp->src[0] == nullptr ||
+            qp->type != GGML_TYPE_F32 || qp->ne[2] <= 1 || qp->src[0]->ne[2] != 1 ||
+            qp->ne[2] * qp->src[0]->ne[3] != gdn->src[2]->ne[2] * gdn->src[2]->ne[3] ||
+            !ggml_is_contiguous(qp->src[0]) ||
+            ggml_get_op_params_i32(qp, 4) != qp->ne[2] - 1 ||
+            ggml_get_op_params_i32(qp, 5) != 0 || ggml_get_op_params_i32(qp, 8) != 0) {
+            continue;
+        }
+        bool other_pad = false;
+        for (int p : {0, 1, 2, 3, 6, 7}) {
+            if (ggml_get_op_params_i32(qp, p) != 0) {
+                other_pad = true;
+            }
+        }
+        auto it_p = node_idx_map.find(qp);
+        if (other_pad || it_p == node_idx_map.end() || ggml_node_get_use_count(cgraph, it_p->second) != 1) {
+            continue;
+        }
+        ggml_cuda_gated_delta_net_fused_cache cache;
+        if (ggml_cuda_try_gdn_cache_fusion(0, cgraph, i, cache) > 0 &&
+            ggml_cuda_gated_delta_net_mma_supported_for_cache(0, gdn, cache.data)) {
+            qp->extra = (void *) (uintptr_t) 1;
+            params->add_alloc_dep(params->user_data, qp->src[0], const_cast<ggml_tensor *>(gdn));
+        }
+    }
+
     // producers: the MUL of a fused RMS_NORM -> MUL, writing q8_1 rows (MMVQ) or bf16 rows (hipBLASLt prefill)
     struct producer_info {
         int norm;      // earliest op in the producer subgraph (MM if HC read, else RMS_NORM)

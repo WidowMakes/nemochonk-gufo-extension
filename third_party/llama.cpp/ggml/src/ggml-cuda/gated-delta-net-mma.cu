@@ -178,8 +178,9 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
     const int seq = blockIdx.x / (n_slices * a.H);
     const int v0 = slice * V;
     const int64_t soff = ((int64_t) seq * a.H + h) * D * D;
-    const int64_t qoff = (seq / a.rq3) * a.sq3 + (h % a.H_k) * a.sq1;
-    const int64_t voff = seq * a.sv3 + h * a.sv1 + v0;
+    const int64_t qoff   = (seq / a.rq3) * a.sq3 + (h % a.H_k) * a.sq1;
+    const int64_t qoff_q = (seq / a.rq3) * a.sq3_q + (h % a.H_k) * a.sq1;
+    const int64_t voff   = seq * a.sv3 + h * a.sv1 + v0;
     const int64_t goff = seq * a.sb3 + h * a.sb1;
     float * out = a.dst + ((int64_t) seq * a.n_tokens * a.H + h) * D + v0;
     constexpr int state_tiles = (D / 16) * (V / N);
@@ -197,18 +198,24 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
     auto read_qk = [&](int64_t t, float4 & q, float4 & k) {
         q = k = make_float4(0, 0, 0, 0);
         if (t < a.n_tokens) {
-            const int64_t off = qoff + t * a.sq2 + 4 * slane;
+            const int64_t off_k  = qoff + t * a.sq2 + 4 * slane;
+            const bool    has_q  = a.q_stride_r <= 1 || (t % a.q_stride_r) == (a.q_stride_r - 1);
+            const int64_t off_q  = a.q_stride_r <= 1 ? off_k : (qoff_q + (t / a.q_stride_r) * a.sq2_q + 4 * slane);
             if constexpr (std::is_same_v<T, float>) {
-                if ((((uintptr_t) (a.q + off) | (uintptr_t) (a.k + off)) & 15) == 0) {
-                    q = *reinterpret_cast<const float4 *>(a.q + off);
-                    k = *reinterpret_cast<const float4 *>(a.k + off);
+                if ((((uintptr_t) (a.k + off_k)) & 15) == 0 && (!has_q || (((uintptr_t) (a.q + off_q)) & 15) == 0)) {
+                    k = *reinterpret_cast<const float4 *>(a.k + off_k);
+                    if (has_q) {
+                        q = *reinterpret_cast<const float4 *>(a.q + off_q);
+                    }
                     return;
                 }
             }
-            q = make_float4(ggml_cuda_cast<float>(a.q[off]),     ggml_cuda_cast<float>(a.q[off + 1]),
-                            ggml_cuda_cast<float>(a.q[off + 2]), ggml_cuda_cast<float>(a.q[off + 3]));
-            k = make_float4(ggml_cuda_cast<float>(a.k[off]),     ggml_cuda_cast<float>(a.k[off + 1]),
-                            ggml_cuda_cast<float>(a.k[off + 2]), ggml_cuda_cast<float>(a.k[off + 3]));
+            if (has_q) {
+                q = make_float4(ggml_cuda_cast<float>(a.q[off_q]),     ggml_cuda_cast<float>(a.q[off_q + 1]),
+                                ggml_cuda_cast<float>(a.q[off_q + 2]), ggml_cuda_cast<float>(a.q[off_q + 3]));
+            }
+            k = make_float4(ggml_cuda_cast<float>(a.k[off_k]),     ggml_cuda_cast<float>(a.k[off_k + 1]),
+                            ggml_cuda_cast<float>(a.k[off_k + 2]), ggml_cuda_cast<float>(a.k[off_k + 3]));
         }
     };
     // Carry the first eight input rows across chunks to hide global-load latency.

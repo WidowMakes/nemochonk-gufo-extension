@@ -31,8 +31,11 @@ struct ggml_cuda_gdn_mma_args {
     int64_t sb1;
     int64_t sb2;
     int64_t sb3;
+    int64_t sq2_q;
+    int64_t sq3_q;
     float   scale;
     int     v_active;
+    int     q_stride_r;
     bool    eligible;
 };
 
