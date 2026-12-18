@@ -47,7 +47,7 @@ static_assert(std::is_same_v<llama_token, std::int32_t>);
 
 constexpr std::string_view kModelId = "NemoChonk-Nano-95B";
 constexpr std::string_view kStateAbi = "nemochonk-llama-v2";
-constexpr std::uint32_t kDefaultContext = 16384;
+constexpr std::uint32_t kDefaultContext = 32768;
 constexpr std::uint32_t kDefaultUbatch = 2048;
 constexpr std::uint32_t kDefaultMtpMax = 3;
 constexpr std::size_t kMaxCachedImages = 16;
@@ -87,8 +87,7 @@ struct ImageSpan {
   std::size_t offset{0};
   std::size_t n_tokens{0};
   std::string sha256_hex;
-  std::shared_ptr<const std::vector<std::uint8_t>> raw_bytes;
-  std::shared_ptr<const std::vector<float>> embd;
+  std::shared_ptr<const mtmd_input_chunk> chunk;
 };
 
 struct NemochonkImageContext final : ext::TextPromptContext {
@@ -884,8 +883,17 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
 
     // Split text tokens and image embeddings into homogeneous batches because
     // the MTP draft context rejects batches mixing token ids and embeddings.
-    if (active_span != nullptr && !active_span->embd) {
-      throw std::logic_error("nemochonk image span has no embeddings");
+    std::shared_ptr<const std::vector<float>> span_embd;
+    if (active_span != nullptr) {
+      span_embd = engine_->LookupImageEmbd(active_span->sha256_hex);
+      if (!span_embd) {
+        if (!active_span->chunk) {
+          throw std::logic_error(
+              "nemochonk image span has no embeddings or chunk");
+        }
+        span_embd = engine_->EncodeImageAndCache(
+            active_span->sha256_hex, active_span->chunk.get());
+      }
     }
 
     const std::lock_guard lock(engine_->mutex);
@@ -924,7 +932,7 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
       if (active_span != nullptr) {
         const std::size_t row = global_pos - active_span->offset;
         const float* row_ptr =
-            active_span->embd->data() + row * engine_->n_embd_inp;
+            span_embd->data() + row * engine_->n_embd_inp;
         batch.add_embd({row_ptr, 1, engine_->n_embd_inp}, &pos, 0, is_out);
       } else {
         const auto tok = static_cast<llama_token>(prompt[global_pos]);
@@ -1421,17 +1429,16 @@ class NemochonkRunner final : public ext::HipTextModelRunner {
         tokens.insert(tokens.end(), n_tok,
                       static_cast<ext::TextRunnerToken>(placeholder_tok));
         if (!placeholder_only) {
-          const std::string& hash_hex = image_hashes.at(chunk_img_idx);
-          auto embd = engine_->LookupImageEmbd(hash_hex);
-          if (!embd) {
-            embd = engine_->EncodeImageAndCache(hash_hex, chunk);
+          mtmd_input_chunk* copied = mtmd_input_chunk_copy(chunk);
+          if (!copied) {
+            throw std::runtime_error("mtmd_input_chunk_copy failed");
           }
           spans.push_back({
               .offset = offset,
               .n_tokens = n_tok,
-              .sha256_hex = hash_hex,
-              .raw_bytes = images.at(chunk_img_idx),
-              .embd = std::move(embd),
+              .sha256_hex = image_hashes.at(chunk_img_idx),
+              .chunk = std::shared_ptr<const mtmd_input_chunk>(
+                  copied, &mtmd_input_chunk_free),
           });
         }
         ++chunk_img_idx;

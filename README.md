@@ -62,7 +62,7 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \
 - **Options**: `--prefill-ubatch`, `--reasoning-effort` (`low`, `high`, `max`), `--kv-type` (`f16`, `q8_0`).
 - **Tool Calling, Vision & Prefix Reuse**:
   - Mistral v15 `nemochonk-v15` tool dialect (`[TOOL_CALLS]<name>[ARGS]<json>`, with `</call>` closer for grammar-constrained calls and `forced_tool_name` support)
-  - Vision via `mtmd` / `--mmproj` (`supports_vision = true`, homogeneous prefill segmentation for MTP compatibility)
+  - Vision via `mtmd` / `--mmproj` (`supports_vision = true`, homogeneous prefill segmentation for MTP compatibility, lazy chunk encoding on uncached `Prefill` spans so cached follow-up turns skip the Pixtral encoder)
   - Continuation / prefix reuse (`NemochonkAdapter` with `kPrivateState` sequence + speculative state snapshots and dynamic `ResourceLedger` sizing)
 
 ## Testing & Verified Evidence
@@ -111,12 +111,12 @@ Measured in `0.1.1` on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 125 GiB 
 ## Known Limitations
 
 - **Platforms**: Linux `x86_64` AMD `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
-- **Default & maximum context**: Default context is `16384` tokens (configurable via `--context`). On a 125 GiB unified RAM host (`~121 GiB` GPU-addressable GTT), **`524288` (512k) is the practical context ceiling** because llama.cpp allocates ~`20.24 GiB` of compute scratch alongside `55.78 GiB` weights, `3.14 GiB` mmproj, and ~`7.7 GiB` KV/recurrent state (`1M` does not fit cleanly with mmproj + compute reserve).
+- **Default & maximum context**: Default context is `32768` tokens (overridable via `--context`). On a `125 GiB` unified RAM host (`~121 GiB` GPU-addressable GTT), **`524288` (512k) is the practical context ceiling** because llama.cpp reserves `~20.24 GiB` of compute scratch at `512k` alongside weights (`55.78 GiB`), `mmproj` (`3.14 GiB`), and KV/recurrent state (`~85.71 GiB` total GTT); **`1048576` (1M) would require `~108 GiB` GTT** and overflows once compute buffers and OS headroom are added.
 - **Reasoning toggle**: NemoChonk / Mistral 5 does not support a `--think off` mode; minimum reasoning effort is `low` (mapped from `reasoning.enabled = false`).
-- **Pending `0.2.0` live GPU checks**: Running `0.2.0` live GPU checks on `gufo-runtime:0.43.0` (`--sessions 2`, MTP-on vs MTP-off baseline, HTTP/vision/tools/prefix-reuse, `llama-completion` 16-token greedy parity) awaits a quiet window to pause the live `8080` service.
+- **Pending `0.2.0` live GPU checks**: Re-verifying `0.2.0` live on `gufo-runtime:0.43.0` (`--sessions 2`, MTP-on vs MTP-off baseline, HTTP streaming/lazy-vision/tools/prefix-reuse, `llama-completion` 16-token greedy parity) awaits a quiet window to pause the live `8080` service.
 
 ## Release History
 
-- `0.2.0` (unreleased branch `feat/nemochonk-upstream-ready`): Remediated Neon review blockers (`CaptureOwner` pool cleanup & dynamic `ResourceLedger` byte accounting, `mtp_pending` snapshot/prefill isolation, `n_draft==0` fallback token emission, `--sessions > 1` slot stashing & resource claim sizing, checked `llama_memory_seq_rm` / logits rollback), fixed streaming `\\` / `forced_tool_name` / tool argument JSON-escaping, removed `~Engine()` `llama_backend_free()` and `-Wmissing-field-initializers` warnings, re-vendored & trimmed `eauchs/llama.cpp@c6d7b7c1` (`80ca635e` + `#35025`), disabled `git`/`gdb` invocations, and added full third-party license notices + `nemochonk_snapshot_pool_test`.
+- `0.2.0` (unreleased branch `feat/nemochonk-upstream-ready`): Remediated Neon review blockers (`CaptureOwner` pool cleanup & direct `ResourceLedger` byte accounting, `mtp_pending` snapshot/prefill isolation, `n_draft==0` fallback token emission, `--sessions > 1` slot stashing & resource claim sizing, checked `llama_memory_seq_rm` / logits rollback), deferred vision encoding (`mtmd_encode_chunk`) to uncached `Prefill` spans, raised default context to `32768`, fixed streaming `\\` / `forced_tool_name` / tool argument JSON-escaping, removed `~Engine()` `llama_backend_free()` and `-Wmissing-field-initializers` warnings, re-vendored & trimmed `eauchs/llama.cpp@c6d7b7c1` (`80ca635e` + `#35025`), disabled `git`/`gdb` invocations, and added full third-party license notices + `nemochonk_snapshot_pool_test`.
 - `0.1.1`: Added HTTP short/long/vision/cache performance measurements on Strix Halo (`gfx1151`).
 - `0.1.0`: Initial release (NemoChonk Nano 95B-A7B MXFP4-MTP, BF16 Pixtral vision, Mistral v15 tools, prefix cache reuse).
