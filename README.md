@@ -76,9 +76,12 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \
   - Tool calling (`nemochonk-v15`): `tool_choice` forced `get_weather` emitted `finish_reason: "tool_calls"` with `{"city":"Paris","unit":"celsius"}`; `tool_choice: "auto"` + `[TOOL_RESULTS]` continuation returned `"The current temperature in Paris is **18°C**."`.
   - Lazy vision encoding (`--mmproj` + MTP): turn 1 (`39` prompt tokens, `72.16` pp / `30.03` tg, `46/60` draft accepted) answered `"The top half is **red**, and the bottom half is **blue**."`; turn 2 hit prefix cache (`cache_n: 39`, `27` new prompt tokens at `144.03` pp) and replied `"Red"`.
   - Concurrent `--sessions 2` + `max_tokens=16` truncation + reuse: concurrent sessions A & B returned `ALPHA_OK` (`cache_n: 245`, `20.01` tok/s, `20/51` draft accepted) and `BETA_OK` (`cache_n: 205`, `21.81` tok/s, `24/51` draft accepted) with zero slot wipe or `mtp_pending` leakage.
-- **Prior unit tests (compiled on `8357adb`, unchanged across `src/` and `tests/` in `69246dd`)**: `nemochonk_probe_test`, `nemochonk_tool_dialect_test`, and `nemochonk_snapshot_pool_test` (`PASS`).
+- **MTP-on vs MTP-off baseline (`gufo bench -p 512 -n 128 -r 2` on `0.43.0`)**:
+  - `--speculative mtp`: `pp512 = 347.648` tok/s, `tg128 = 36.4177` tok/s (`2.00x` decode speedup)
+  - `--speculative none`: `pp512 = 339.064` tok/s, `tg128 = 18.1783` tok/s
+- **Greedy parity vs standalone `llama-completion` (`c6d7b7c1`, `-t 0 -n 16 -c 16384`)**: Exact match on `6`-token BOS-matched prompt `"<s>The capital of France is"` (`--raw --speculative none`): `" Paris. It is the largest city in France and one of the most visited cities"`. (Note: `NemochonkRunner::Tokenize` sets `add_special = false` because Mistral Jinja chat templates include `<s>`, so `--raw` requires explicit `<s>` to match `llama-completion`'s automatic BOS.)
+- **Prior unit tests (compiled on `8357adb`, unchanged across `src/` and `tests/` in `69246dd`+)**: `nemochonk_probe_test`, `nemochonk_tool_dialect_test`, and `nemochonk_snapshot_pool_test` (`PASS`).
 - **Registry metadata check**: `models.lock.json --check` exited `0`; `tools/registry.py check`, `index`, `registry_test.py`, and `verify nemochonk` pass.
-- **Remaining GPU checks pending quiet window**: `gufo bench` MTP-on vs `--speculative none` comparison and 16-token greedy parity vs standalone `llama-completion` (`c6d7b7c1`) await pausing the live `8080` service (`gufo-nemochonk-95b-a7b.service`, `context_length: 524288`).
 
 ### Prior `0.1.1` Runtime Verification (`gufo-runtime:edge`, `7e35ffe`, API `0.3.74`)
 
@@ -96,7 +99,12 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \
 
 ## Performance
 
-Measured in `0.1.1` on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 125 GiB unified RAM), `gufo-runtime:edge` (`7e35ffe`, API `0.3.74`), `NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf` + BF16 `mmproj`, `--speculative mtp --sessions 1 --context 16384 --reasoning-effort low` (MTP-on vs MTP-off comparison and `0.43.0` re-benchmarking are pending quiet-window GTT headroom):
+Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 125 GiB unified RAM), `NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf` + BF16 `mmproj` (`gufo-runtime:0.43.0` API `0.3.111` for `0.2.0` CLI bench & `--sessions 2` HTTP; prior `0.1.1` rows measured on `gufo-runtime:edge` API `0.3.74`):
+
+| Workload (`0.2.0` on `0.43.0`) | Config | Prompt (`pp`) | Decode (`tg`) | Notes |
+| --- | --- | ---: | ---: | --- |
+| `gufo bench -p 512 -n 128 -r 2` | `--speculative mtp` | 347.65 tok/s | 36.42 tok/s | `2.00x` speedup vs `--speculative none` |
+| `gufo bench -p 512 -n 128 -r 2` | `--speculative none` | 339.06 tok/s | 18.18 tok/s | Baseline without MTP draft head |
 
 | Workload (HTTP greedy `t=0`, MTP on, `0.1.1` / `:edge`) | Prompt tokens | Restored (`cache_n`) | Prefill (`pp`) | Decode (`tg`) | MTP accepted | Wall / TTFT |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -116,10 +124,9 @@ Measured in `0.1.1` on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 125 GiB 
 - **Platforms**: Linux `x86_64` AMD `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
 - **Default & maximum context**: Default context is `32768` tokens (overridable via `--context`). On a `125 GiB` unified RAM host (`~121 GiB` GPU-addressable GTT), **`524288` (512k) is the practical context ceiling** because llama.cpp reserves `~20.24 GiB` of compute scratch at `512k` alongside weights (`55.78 GiB`), `mmproj` (`3.14 GiB`), and KV/recurrent state (`~85.71 GiB` total GTT); **`1048576` (1M) would require `~108 GiB` GTT** and overflows once compute buffers and OS headroom are added.
 - **Reasoning toggle**: NemoChonk / Mistral 5 does not support a `--think off` mode; minimum reasoning effort is `low` (mapped from `reasoning.enabled = false`).
-- **Pending `0.2.0` live GPU checks**: `gufo bench` MTP-on vs `--speculative none` baseline and 16-token greedy parity vs standalone `llama-completion` (`c6d7b7c1`) await a quiet window to pause the live `8080` service.
 
 ## Release History
 
-- `0.2.0` (unreleased branch `feat/nemochonk-upstream-ready`): Remediated Neon review blockers (`CaptureOwner` pool cleanup & direct `ResourceLedger` byte accounting, `mtp_pending` snapshot/prefill isolation, `n_draft==0` fallback token emission, `--sessions > 1` slot stashing & resource claim sizing, checked `llama_memory_seq_rm` / logits rollback), deferred vision encoding (`mtmd_encode_chunk`) to uncached `Prefill` spans, raised default context to `32768`, fixed streaming `\\` / `forced_tool_name` / tool argument JSON-escaping, removed `~Engine()` `llama_backend_free()` and `-Wmissing-field-initializers` warnings, re-vendored & trimmed `eauchs/llama.cpp@c6d7b7c1` (`80ca635e` + `#35025`) with restored combined trunk+MTP GGUF loading (`nextn_flags`), disabled `git`/`gdb` invocations, and added full third-party license notices + `nemochonk_snapshot_pool_test`.
+- `0.2.0`: Remediated Neon review blockers (`CaptureOwner` pool cleanup & direct `ResourceLedger` byte accounting, `mtp_pending` snapshot/prefill isolation, `n_draft==0` fallback token emission, `--sessions > 1` slot stashing & resource claim sizing, checked `llama_memory_seq_rm` / logits rollback), deferred vision encoding (`mtmd_encode_chunk`) to uncached `Prefill` spans, raised default context to `32768`, fixed streaming `\\` / `forced_tool_name` / tool argument JSON-escaping, removed `~Engine()` `llama_backend_free()` and `-Wmissing-field-initializers` warnings, re-vendored & trimmed `eauchs/llama.cpp@c6d7b7c1` (`80ca635e` + `#35025`) with restored combined trunk+MTP GGUF loading (`nextn_flags`), disabled `git`/`gdb` invocations, added full third-party license notices + `nemochonk_snapshot_pool_test`, and verified against `gufo-runtime:0.43.0` (`--sessions 2`, MTP-on/off bench, 16-token greedy parity).
 - `0.1.1`: Added HTTP short/long/vision/cache performance measurements on Strix Halo (`gfx1151`).
 - `0.1.0`: Initial release (NemoChonk Nano 95B-A7B MXFP4-MTP, BF16 Pixtral vision, Mistral v15 tools, prefix cache reuse).
