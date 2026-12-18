@@ -30,14 +30,15 @@ Gufo text-generation extension (`nemochonk`) for NemoChonk / Mistral 5 GGUF mode
 
 ## Model Weights & Provenance
 
-Pinned in [extension.json](extension.json) and [models.lock.json](models.lock.json) from Hugging Face repo `Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF` at revision `0d525ba91cf51a674ae7ee58d756006839d42fbb` (63.27 GB total):
+Upstream downloads remain pinned in [extension.json](extension.json) and [models.lock.json](models.lock.json) from Hugging Face repo `Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF` at revision `0d525ba91cf51a674ae7ee58d756006839d42fbb` (`63.27 GB` total), because [extension.json](extension.json) and [models.lock.json](models.lock.json) reference verifiable upstream Hugging Face artifacts and the derived `Q8_0`-dense file has no upstream HF URL:
 
-| Component | Role | Option | Install | File |
-| --- | --- | --- | --- | --- |
-| Weights + MTP | `weights` | `--model` | `required` | `NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf` |
-| Vision projector | `mmproj` | `--mmproj` | `default` | `mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf` |
+| Variant | Role | Size (`sha256`) | File |
+| --- | --- | --- | --- |
+| **Derived `Q8_0`-dense (recommended)** | Weights + MTP (`--model`) | `51.39 GiB` / `55,182,868,288 B` (`82a31db2fbbd435ba9dcf74ba75975c3dc2a5f202cbb6d9f6b7941defba185b3`) | `NemoChonk-Nano-95B-A7B-Preview-MXFP4-Q8_0-MTP.gguf` |
+| Upstream `BF16`-dense (pinned source / alternative) | Weights + MTP (`--model`) | `55.78 GiB` / `59,897,384,768 B` (`a033d2ac3eb7b4a82fd0a6ebc9f93af69e94db5f82da407a18b051b92af5b97b`) | `NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf` |
+| Upstream vision projector (pinned) | Vision (`--mmproj`) | `3.14 GiB` / `3,375,478,624 B` (`ebee84979a8702cc1ae89ec99b68bd1e21ae43a39217625f34205e643f7a2872`) | `mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf` |
 
-Obtain weights from Hugging Face (or via `gufo model` once installed) subject to the Mistral 5 Ecosystem Open-Weight License.
+**Recommendation:** Use **`NemoChonk-Nano-95B-A7B-Preview-MXFP4-Q8_0-MTP.gguf`** as the default served model on Strix Halo (`+61–79%` decode throughput and `~4.4 GiB` smaller footprint; keep the upstream `BF16`-dense file when prioritizing peak `2k–4k` prefill throughput). Obtain the upstream weights from Hugging Face (or via `gufo model`) subject to the Mistral 5 Ecosystem Open-Weight License, then generate the `Q8_0`-dense GGUF locally using [tools/quantize-q8_0.sh](tools/quantize-q8_0.sh).
 
 ## Build & Install
 
@@ -69,10 +70,12 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \
 
 ### `0.3.0` (`gufo-runtime:0.43.0`, API `0.3.111`, AMD Ryzen AI MAX+ 395 / Radeon 8060S `gfx1151`)
 
-- **Prefill & decode verification (`gufo bench` post-fix)**:
-  - Original `MXFP4-MTP.gguf` (`--speculative mtp`): `pp512 = 1073.53` (`tg128 = 39.10`), `pp2048 = 1353.14` (`tg128 = 36.85`), `pp4096 = 1321.55` (`tg128 = 37.80`), `pp8192 = 1284.37` (`tg128 = 34.47`) tok/s (`3.1–3.9x` over `0.2.0` `347.65` tok/s).
-  - Original `MXFP4-MTP.gguf` (`--speculative none`): `pp512 = 1031.24` (`tg64 = 19.29`), `pp2048 = 1293.77` (`tg64 = 19.00`) tok/s.
-  - Optional `Q8_0`-dense GGUF (`--speculative mtp`): `pp512 = 1046.88` (`tg128 = 69.25`), `pp2048 = 1226.67` (`tg128 = 65.95`) tok/s; (`--speculative none`): `pp512 = 1012.55` (`tg64 = 31.26`), `pp2048 = 1180.92` (`tg64 = 30.63`) tok/s.
+- **Prefill & decode verification (`gufo bench`)**:
+  - **Recommended `Q8_0`-dense (`MXFP4-Q8_0-MTP.gguf`)**: `--speculative mtp` `pp512 = 1046.88` (`tg128 = 69.25`), `pp2048 = 1226.67` (`tg128 = 65.95`), `pp4096 = 1121.73` (`tg128 = 65.18`), `pp8192 = 1248.52` (`tg128 = 61.48`) tok/s; `--speculative none` `pp512 = 1012.55` (`tg64 = 31.26`), `pp2048 = 1180.92` (`tg64 = 30.63`), `pp8192 = 1198.17` (`tg64 = 29.12`) tok/s.
+  - **Alternative `BF16`-dense (`MXFP4-MTP.gguf`)**: `--speculative mtp` `pp512 = 1073.53` (`tg128 = 39.10`), `pp2048 = 1353.14` (`tg128 = 36.85`), `pp4096 = 1321.55` (`tg128 = 37.80`), `pp8192 = 1284.37` (`tg128 = 34.47`) tok/s (`3.1–3.9x` over `0.2.0` `347.65` tok/s); `--speculative none` `pp512 = 1031.24` (`tg64 = 19.29`), `pp2048 = 1293.77` (`tg64 = 19.00`) tok/s.
+- **512k context (`--context 524288 --mmproj ... --speculative mtp`) on `Q8_0`-dense**:
+  - Loaded with `ROCm0 compute buffer size = 6368.03 MiB` (`6.22 GiB`), `67.58 GiB` GTT used (`72,564,346,880 / 134,302,384,128` bytes), and `77 GiB / 125 GiB` host RAM used.
+  - Real `34,756`-token needle test (`max_tokens=128`, `t=0`): retrieved exact needle `ZEBRA-4921-DELTA` (`wall=39.43s`, `pp=913.71` tok/s, `tg=39.68` tok/s, `draft=30/51`, `finish=stop`).
 - **Correctness & parity**:
   - Greedy coherence (`--speculative mtp` and `--speculative none`, `temperature = 0`): identical exact output on both original `MXFP4-MTP` and `Q8_0`-dense (`"What is 17 * 23, and what is the capital of France? Answer concisely."` -> `"17 × 23 = **391**. The capital of France is **Paris**."`), plus 3-prompt HTTP streaming check on `Q8_0`-dense (reasoning split + MTP acceptance verified).
   - Greedy parity (`--raw -t 0 -n 32`, `"<s>The capital of France is"`): exact match between `--speculative none` and `--speculative mtp` (`" Paris. It is the largest city in France and one of the most visited cities in the world..."`).
@@ -110,49 +113,43 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \
 
 ## Performance
 
-Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 40 CUs, ~55 TFLOPS BF16/FP16 WMMA peak, ~200+ GB/s unified memory bandwidth, 125 GiB unified RAM), `NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf` (BF16 dense, `55.78 GiB`) vs optional `Q8_0`-dense GGUF (`51.38 GiB`) on `gufo-runtime:0.43.0` (API `0.3.111`):
+Measured on AMD Ryzen AI MAX+ 395 / Radeon 8060S (`gfx1151`, 40 CUs, ~55 TFLOPS BF16/FP16 WMMA peak, ~200+ GB/s unified memory bandwidth, 125 GiB unified RAM), comparing the **recommended `Q8_0`-dense GGUF (`51.39 GiB`)** against the upstream **BF16-dense GGUF (`55.78 GiB`)** on `gufo-runtime:0.43.0` (API `0.3.111`):
 
 | Version & Model | Workload | Prompt (`pp`) | Decode (`tg`) | Speedup vs `0.2.0` |
 | --- | --- | ---: | ---: | --- |
-| `0.2.0` BF16-dense (baseline) | `gufo bench -p 512 -n 128 -r 2 --speculative none` | 339.06 tok/s | 18.18 tok/s | `1.00x` |
+| **`0.3.0` `Q8_0`-dense (recommended)** | `gufo bench -p 512 -n 128 -r 2 --speculative mtp` | 1,046.88 tok/s | **69.25 tok/s** | `3.01x` pp / **`1.90x` tg** |
+| **`0.3.0` `Q8_0`-dense (recommended)** | `gufo bench -p 2048 -n 128 -r 2 --speculative mtp` | 1,226.67 tok/s | **65.95 tok/s** | **`+79%` tg vs BF16** |
+| **`0.3.0` `Q8_0`-dense (recommended)** | `gufo bench -p 4096 -n 128 -r 1 --speculative mtp` | 1,121.73 tok/s | **65.18 tok/s** | **`+72%` tg vs BF16** |
+| **`0.3.0` `Q8_0`-dense (recommended)** | `gufo bench -p 8192 -n 128 -r 1 --speculative mtp` | 1,248.52 tok/s | **61.48 tok/s** | **`+78%` tg vs BF16** |
+| **`0.3.0` `Q8_0`-dense (recommended)** | `gufo bench -p 512 -n 64 -r 2 --speculative none` | 1,012.55 tok/s | **31.26 tok/s** | `2.99x` pp / `1.72x` tg |
+| **`0.3.0` `Q8_0`-dense (recommended)** | `gufo bench -p 2048 -n 64 -r 2 --speculative none` | 1,180.92 tok/s | **30.63 tok/s** | **`+61%` tg vs BF16** |
+| **`0.3.0` `Q8_0`-dense (recommended)** | `gufo bench -p 8192 -n 64 -r 1 --speculative none` | 1,198.17 tok/s | **29.12 tok/s** | — |
+| `0.3.0` BF16-dense (alternative) | `gufo bench -p 512 -n 128 -r 2 --speculative mtp` | **1,073.53 tok/s** | 39.10 tok/s | **`3.09x` pp** |
+| `0.3.0` BF16-dense (alternative) | `gufo bench -p 2048 -n 128 -r 2 --speculative mtp` | **1,353.14 tok/s** | 36.85 tok/s | **`3.89x` pp** |
+| `0.3.0` BF16-dense (alternative) | `gufo bench -p 4096 -n 128 -r 2 --speculative mtp` | **1,321.55 tok/s** | 37.80 tok/s | **`3.80x` pp** |
+| `0.3.0` BF16-dense (alternative) | `gufo bench -p 8192 -n 128 -r 2 --speculative mtp` | **1,284.37 tok/s** | 34.47 tok/s | **`3.69x` pp** |
+| `0.3.0` BF16-dense (alternative) | `gufo bench -p 512 -n 64 -r 2 --speculative none` | 1,031.24 tok/s | 19.29 tok/s | `3.04x` pp |
+| `0.3.0` BF16-dense (alternative) | `gufo bench -p 2048 -n 64 -r 2 --speculative none` | 1,293.77 tok/s | 19.00 tok/s | `3.82x` pp |
 | `0.2.0` BF16-dense (baseline) | `gufo bench -p 512 -n 128 -r 2 --speculative mtp` | 347.65 tok/s | 36.42 tok/s | `1.00x` (`2.00x` MTP) |
-| **`0.3.0` BF16-dense (default)** | `gufo bench -p 512 -n 64 -r 2 --speculative none` | **1,031.24 tok/s** | 19.29 tok/s | **`3.04x` pp** |
-| **`0.3.0` BF16-dense (default)** | `gufo bench -p 2048 -n 64 -r 2 --speculative none` | **1,293.77 tok/s** | 19.00 tok/s | **`3.82x` pp** |
-| **`0.3.0` BF16-dense (default)** | `gufo bench -p 512 -n 128 -r 2 --speculative mtp` | **1,073.53 tok/s** | **39.10 tok/s** | **`3.09x` pp** |
-| **`0.3.0` BF16-dense (default)** | `gufo bench -p 2048 -n 128 -r 2 --speculative mtp` | **1,353.14 tok/s** | **36.85 tok/s** | **`3.89x` pp** |
-| **`0.3.0` BF16-dense (default)** | `gufo bench -p 4096 -n 128 -r 2 --speculative mtp` | **1,321.55 tok/s** | **37.80 tok/s** | **`3.80x` pp** |
-| **`0.3.0` BF16-dense (default)** | `gufo bench -p 8192 -n 128 -r 2 --speculative mtp` | **1,284.37 tok/s** | **34.47 tok/s** | **`3.69x` pp** |
-| **`0.3.0` `Q8_0`-dense** | `gufo bench -p 512 -n 64 -r 2 --speculative none` | 1,012.55 tok/s | **31.26 tok/s** | `2.99x` pp / **`1.62x` tg** |
-| **`0.3.0` `Q8_0`-dense** | `gufo bench -p 2048 -n 64 -r 2 --speculative none` | 1,180.92 tok/s | **30.63 tok/s** | **`1.61x` tg** |
-| **`0.3.0` `Q8_0`-dense** | `gufo bench -p 512 -n 128 -r 2 --speculative mtp` | 1,046.88 tok/s | **69.25 tok/s** | `3.01x` pp / **`1.77x` tg** |
-| **`0.3.0` `Q8_0`-dense** | `gufo bench -p 2048 -n 128 -r 2 --speculative mtp` | 1,226.67 tok/s | **65.95 tok/s** | **`1.79x` tg** |
+| `0.2.0` BF16-dense (baseline) | `gufo bench -p 512 -n 128 -r 2 --speculative none` | 339.06 tok/s | 18.18 tok/s | `1.00x` |
 
 ### Roofline Analysis (`gfx1151`, 6.7B active / token)
 
 - **Prefill (compute-bound)**: With ~6.7B active parameters (`~13.4 GFLOP/token` across trunk + GDN + MoE + indexer), Radeon 8060S (`gfx1151`) has a ~55 TFLOPS theoretical BF16/FP16 WMMA peak and reaches ~`18–20` TFLOPS sustained compute-bound utilization after accounting for non-GEMM recurrent/sparse overhead (`1,284–1,353 tok/s` at `2k–8k` context). Key bottlenecks removed in `0.3.0`: `H=24` chunked GDN WMMA prefill (`gfx1151` previously fell back to serial `gdn_path::ar`), autotuned hipBLASLt + RDNA3.5 BF16 WMMA dense GEMMs, `N_HEAD=4` F16 WMMA lightning indexer, tiny-matmul F32 HC kernel, fused MMID `softcap+relu_sqr` with direct `block_q8_1_mmq` writeback across MoE `up->down`, coalesced HC-read + RMSNorm + BF16 `convert_scratch`, split `ssm_conv_state`, and RDNA3.5 sparse FlashAttention.
-- **Decode (memory-bandwidth-bound)**: Reading active weights dominates single-token latency on ~200+ GB/s unified memory. In `MXFP4-MTP.gguf`, 405 dense BF16 tensors account for ~9.37 GiB per pass vs MXFP4 experts (~1.2 GiB active), capping `--speculative none` decode at `~19 tok/s`. Quantizing those dense tensors to `Q8_0` cuts dense weight traffic nearly in half (`55.78 GiB -> 51.38 GiB`), lifting `--speculative none` decode by **+62%** (`19.29 -> 31.26 tok/s`) and `--speculative mtp` decode to **65.95–69.25 tok/s** (`42.4–55.4 tok/s` in interactive HTTP completions).
+- **Decode (memory-bandwidth-bound)**: Reading active weights dominates single-token latency on ~200+ GB/s unified memory. In `MXFP4-MTP.gguf`, 405 dense BF16 tensors account for ~9.37 GiB per pass vs MXFP4 experts (~1.2 GiB active), capping `--speculative none` decode at `~19 tok/s`. Quantizing those dense tensors to `Q8_0` cuts dense weight traffic nearly in half (`55.78 GiB -> 51.39 GiB`), lifting `--speculative none` decode to **29.1–31.3 tok/s** and `--speculative mtp` decode to **61.5–69.3 tok/s** (`42.4–55.4 tok/s` in interactive HTTP completions). Dense `Q8_0` prefill routes through DP4A `mmq` instead of `hipBLASLt` / `BF16` WMMA (so `pp2048`/`pp4096` are `9–15%` lower than BF16-dense, converging within `2.8%` at `pp8192`).
 
-### Optional `Q8_0`-Dense Quantization Recipe (Decode Lever)
+### Reproducing the Recommended `Q8_0`-Dense GGUF
 
-The default pinned GGUF in [extension.json](extension.json) and [models.lock.json](models.lock.json) remains the unmodified upstream `MXFP4-MTP.gguf` (BF16 dense). For faster decode on `gfx1151`, you can quantize the dense BF16 tensors (and `output.weight` / `token_embd.weight`) to `Q8_0` using `llama_model_quantize()` from the vendored `llama.cpp` build while leaving MXFP4 experts and the `blk.40` MTP layer intact, with explicit `F32` tensor-type overrides so small hyper-connection mix matrices and indexer projections are not downcast:
+The extension [extension.json](extension.json) and [models.lock.json](models.lock.json) remain pinned to the unmodified upstream Hugging Face `MXFP4-MTP.gguf` (`59,897,384,768` bytes, sha256 `a033d2ac3eb7b4a82fd0a6ebc9f93af69e94db5f82da407a18b051b92af5b97b`) because derived weights have no upstream HF URL. To build and run the recommended `Q8_0`-dense file locally (quantizing dense BF16 layers + `token_embd.weight` + `output.weight` to `Q8_0` via `LLAMA_FTYPE_MOSTLY_MXFP4_MOE`, while keeping MXFP4 experts, `blk.40` MTP, and `.hc_.*_mix.weight` / `.indexer.proj.weight` at `F32`), use [tools/quantize-q8_0.sh](tools/quantize-q8_0.sh) ([source](tools/nemochonk_quantize_q8_0.cpp)):
 
-```cpp
-llama_model_quantize_params params = llama_model_quantize_default_params();
-params.nthread                = 32;
-params.ftype                  = LLAMA_FTYPE_MOSTLY_MXFP4_MOE;
-params.output_tensor_type     = GGML_TYPE_Q8_0;
-params.token_embedding_type   = GGML_TYPE_Q8_0;
-params.quantize_output_tensor = true;
-std::vector<llama_model_tensor_override> tt = {
-    { "\\.hc_.*_mix\\.weight", GGML_TYPE_F32 },
-    { "\\.indexer\\.proj\\.weight", GGML_TYPE_F32 },
-    { nullptr, GGML_TYPE_COUNT },
-};
-params.tt_overrides = tt.data();
-llama_model_quantize(in_gguf, out_gguf, &params);
+```sh
+./tools/quantize-q8_0.sh \
+  /path/to/NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf \
+  /path/to/NemoChonk-Nano-95B-A7B-Preview-MXFP4-Q8_0-MTP.gguf \
+  --threads 32
 ```
 
-This produces a single-file ~`51.38 GiB` combined GGUF (`4.4806 BPW`) served directly by the unmodified `nemochonk` extension with `--speculative mtp`.
+- **Verified output**: `55,182,868,288` bytes (`51.39 GiB`, `4.4806 BPW`), sha256 `82a31db2fbbd435ba9dcf74ba75975c3dc2a5f202cbb6d9f6b7941defba185b3`, served unchanged by `nemochonk` with `--speculative mtp` and `--mmproj`.
 
 ### Prior `0.1.1` / `0.2.0` HTTP Summary (`NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf`)
 
@@ -172,7 +169,7 @@ This produces a single-file ~`51.38 GiB` combined GGUF (`4.4806 BPW`) served dir
 ## Known Limitations
 
 - **Platforms**: Linux `x86_64` AMD `gfx1151` (ROCm/HIP) only; Windows is unsupported and untested.
-- **Default & maximum context**: Default context is `32768` tokens (overridable via `--context`). On a `125 GiB` unified RAM host (`~121 GiB` GPU-addressable GTT), **`524288` (512k) is the practical context ceiling** because llama.cpp reserves `~20.24 GiB` of compute scratch at `512k` alongside weights (`55.78 GiB`), `mmproj` (`3.14 GiB`), and KV/recurrent state (`~85.71 GiB` total GTT); **`1048576` (1M) would require `~108 GiB` GTT** and overflows once compute buffers and OS headroom are added.
+- **Default & maximum context**: Default context is `32768` tokens (overridable via `--context`). On a `125 GiB` unified RAM host (`~121 GiB` GPU-addressable GTT), **`524288` (512k) fits comfortably** with the recommended `Q8_0`-dense GGUF (`67.58 GiB` GTT, `77 GiB / 125 GiB` RAM, and `6.22 GiB` compute buffer reserve with `--mmproj` and `--speculative mtp` enabled); **`1048576` (1M)** still exceeds safe OS headroom once KV/recurrent state and compute buffers are added.
 - **Reasoning toggle**: NemoChonk / Mistral 5 does not support a `--think off` mode; minimum reasoning effort is `low` (mapped from `reasoning.enabled = false`).
 
 ## Release History
