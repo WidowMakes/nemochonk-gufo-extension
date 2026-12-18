@@ -459,7 +459,7 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> 
         if (a.n_tokens < 256) {
             return gdn_path::ar;
         }
-        return init<T, 16, 64>(device) ? gdn_path::slice64 : gdn_path::ar;
+        return init<T, 16, 32, 2>(device) ? gdn_path::slice32_two_blocks : gdn_path::ar;
     }
     if (GGML_CUDA_CC_IS_CDNA(info.cc)) {
         if (!amd_mfma_available(info.cc)) {
@@ -514,7 +514,11 @@ bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args<T> & a, c
     }
 #ifdef GGML_USE_HIP
     const int warp_size = ggml_cuda_info().devices[device].warp_size;
-    gdn_single<T, 16, 64><<<a.H * a.n_seqs * 2, dim3(warp_size, 256 / warp_size), sizeof(shared<16, 64>), stream>>>(a);
+    if (path == gdn_path::slice32_two_blocks) {
+        gdn_single<T, 16, 32, 2><<<a.H * a.n_seqs * 4, dim3(warp_size, 256 / warp_size), sizeof(shared<16, 32>), stream>>>(a);
+    } else {
+        gdn_single<T, 16, 64><<<a.H * a.n_seqs * 2, dim3(warp_size, 256 / warp_size), sizeof(shared<16, 64>), stream>>>(a);
+    }
 #else
     if (path == gdn_path::slice32_two_blocks) {
         gdn_single<T, 16, 32, 2><<<a.H * a.n_seqs * 4, dim3(32, 8), sizeof(shared<16, 32>), stream>>>(a);

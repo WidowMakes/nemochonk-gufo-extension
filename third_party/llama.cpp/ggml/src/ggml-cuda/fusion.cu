@@ -2269,6 +2269,54 @@ static bool ggml_cuda_match_tiny_mm_add(ggml_cgraph * cgraph, int i, ggml_cuda_t
     return true;
 }
 
+static bool ggml_cuda_match_mmid_softcap_relu_sqr(
+        ggml_cgraph * cgraph, int i, float & act_limit_out) {
+    static constexpr ggml_op ops[6] = {
+        GGML_OP_MUL_MAT_ID, GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SQR,
+    };
+    if (i + 6 > cgraph->n_nodes) {
+        return false;
+    }
+    const int out_idx = i + 5;
+    if (!ggml_can_fuse_subgraph(cgraph, i, 6, ops, &out_idx, 1)) {
+        return false;
+    }
+    ggml_tensor ** nd = cgraph->nodes + i;
+    const ggml_tensor * mm     = nd[0];
+    const ggml_tensor * scale1 = nd[1];
+    const ggml_tensor * tanh_n = nd[2];
+    const ggml_tensor * scale2 = nd[3];
+    const ggml_tensor * relu_n = nd[4];
+    const ggml_tensor * sqr_n  = nd[5];
+
+    if (scale1->src[0] != mm || tanh_n->src[0] != scale1 || scale2->src[0] != tanh_n ||
+        relu_n->src[0] != scale2 || sqr_n->src[0] != relu_n) {
+        return false;
+    }
+    if (ggml_get_unary_op(tanh_n) != GGML_UNARY_OP_TANH || ggml_get_unary_op(relu_n) != GGML_UNARY_OP_RELU) {
+        return false;
+    }
+    if (ggml_get_op_params_f32(scale1, 1) != 0.0f || ggml_get_op_params_f32(scale2, 1) != 0.0f) {
+        return false;
+    }
+    const float s1 = ggml_get_op_params_f32(scale1, 0);
+    const float s2 = ggml_get_op_params_f32(scale2, 0);
+    if (!(s2 > 0.0f) || fabsf(s1 * s2 - 1.0f) > 1e-5f) {
+        return false;
+    }
+    if (ggml_get_src_scale(mm, 0) != nullptr || !ggml_is_quantized(mm->src[0]->type) ||
+        mm->src[0]->type == GGML_TYPE_NVFP4) {
+        return false;
+    }
+    if ((mm->src[1]->type != GGML_TYPE_F32 && mm->src[1]->type != GGML_TYPE_BF16) ||
+        (sqr_n->type != GGML_TYPE_F32 && sqr_n->type != GGML_TYPE_BF16) ||
+        !ggml_is_contiguous(sqr_n)) {
+        return false;
+    }
+    act_limit_out = s2;
+    return true;
+}
+
 // try and fuse nodes and return the number of nodes to skip
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
@@ -2331,6 +2379,26 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
             fusion.shared_dst = shared;
             ggml_cuda_mul_mat_vec_q(*cuda_ctx, up->src[0], up->src[1], up->src[2], routed, &fusion);
             return 5;
+        }
+    }
+
+    if (node->op == GGML_OP_MUL_MAT_ID && !scaled_mm) {
+        float act_limit = 0.0f;
+        if (ggml_cuda_match_mmid_softcap_relu_sqr(cgraph, i, act_limit)) {
+            ggml_tensor * mm  = cgraph->nodes[i];
+            ggml_tensor * sqr = cgraph->nodes[i + 5];
+            const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+            const int64_t ne12 = mm->src[1]->ne[2];
+            const int out_idx = i + 5;
+            if (!ggml_cuda_should_use_mmq_few(mm->src[0], mm->src[1], mm->src[2], sqr, cc) &&
+                ne12 > MMVQ_MAX_BATCH_SIZE &&
+                ggml_cuda_should_use_mmq(mm->src[0]->type, cc, ne12, mm->src[0]->ne[2]) &&
+                ggml_cuda_check_fusion_memory_ranges(cgraph, i, 6, &out_idx, 1)) {
+                ggml_cuda_mm_fusion_args_host fusion{};
+                fusion.act_limit = act_limit;
+                ggml_cuda_mul_mat_q(*cuda_ctx, mm->src[0], mm->src[1], mm->src[2], sqr, &fusion);
+                return 5;
+            }
         }
     }
 
@@ -2846,6 +2914,26 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         return 1;
     }
 
+    if (node->op == GGML_OP_MUL_MAT_ID && !scaled_mm) {
+        float act_limit = 0.0f;
+        if (ggml_cuda_match_mmid_softcap_relu_sqr(cgraph, i, act_limit)) {
+            ggml_tensor * mm  = cgraph->nodes[i];
+            ggml_tensor * sqr = cgraph->nodes[i + 5];
+            const int cc = ggml_cuda_info().devices[cuda_ctx->device].cc;
+            const int64_t ne12 = mm->src[1]->ne[2];
+            const int out_idx = i + 5;
+            if (!ggml_cuda_should_use_mmq_few(mm->src[0], mm->src[1], mm->src[2], sqr, cc) &&
+                ne12 > MMVQ_MAX_BATCH_SIZE &&
+                ggml_cuda_should_use_mmq(mm->src[0]->type, cc, ne12, mm->src[0]->ne[2]) &&
+                ggml_cuda_check_fusion_memory_ranges(cgraph, i, 6, &out_idx, 1)) {
+                ggml_cuda_mm_fusion_args_host fusion{};
+                fusion.act_limit = act_limit;
+                ggml_cuda_mul_mat_q(*cuda_ctx, mm->src[0], mm->src[1], mm->src[2], sqr, &fusion);
+                return 5;
+            }
+        }
+    }
+
     if (node->op == GGML_OP_MUL) {
         if (int n = ggml_cuda_try_fuse_hc_weights(cuda_ctx, cgraph, i)) {
             return n;
@@ -2922,6 +3010,13 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
             params->add_alloc_dep(params->user_data, hc_write.w,       hc_write.dst);
             params->add_alloc_dep(params->user_data, hc_write.u,       hc_write.dst);
             i += hc_write.skip;
+            continue;
+        }
+
+        float act_limit = 0.0f;
+        if (ggml_cuda_match_mmid_softcap_relu_sqr(cgraph, i, act_limit)) {
+            add_alloc_deps(i, i + 5);
+            i += 5;
             continue;
         }
 

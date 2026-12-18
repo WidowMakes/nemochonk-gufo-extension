@@ -194,6 +194,9 @@ void ggml_cuda_mul_mat_q(
             fusion_device.gate_scale = fusion->gate_scale ? fusion->gate_scale->data : nullptr;
             fusion_device.glu_op     = fusion->glu_op;
             fusion_device.glu_limit  = fusion->glu_limit;
+        } else if (fusion->act_limit > 0.0f) {
+            GGML_ASSERT(!fusion->gate_scale && !fusion->x_scale);
+            fusion_device.glu_limit  = fusion->act_limit;
         } else {
             GGML_ASSERT(!fusion->gate_scale && fusion->x_scale);
         }

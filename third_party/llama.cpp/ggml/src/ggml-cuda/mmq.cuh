@@ -59,7 +59,12 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, ggml_type t
             } else {
                 GGML_UNUSED(y_scale_used);
             }
-            dst[ids_dst[j]*stride + i] = ggml_cuda_cast<dst_t>(value * scale);
+            float out_val = value * scale;
+            if (glu_limit > 0.0f) {
+                const float r = out_val <= 0.0f ? 0.0f : fmaxf(tanhf(out_val / glu_limit) * glu_limit, 0.0f);
+                out_val = r * r;
+            }
+            dst[ids_dst[j]*stride + i] = ggml_cuda_cast<dst_t>(out_val);
         }
     }
 }
@@ -132,7 +137,12 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back_mma(
                     } else {
                         GGML_UNUSED(y_scale_used);
                     }
-                    dst[ids_dst[j]*stride + i] = ggml_cuda_cast<dst_t>(value * scale_up);
+                    float out_val = value * scale_up;
+                    if (glu_limit > 0.0f) {
+                        const float r = out_val <= 0.0f ? 0.0f : fmaxf(tanhf(out_val / glu_limit) * glu_limit, 0.0f);
+                        out_val = r * r;
+                    }
+                    dst[ids_dst[j]*stride + i] = ggml_cuda_cast<dst_t>(out_val);
                 }
             }
         }
@@ -1063,7 +1073,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
     const uint3 channel_ratio_fd   = init_fastdiv_values(channel_ratio);
     const uint3 sample_ratio_fd    = init_fastdiv_values(sample_ratio);
 
-    if (has_fusion || !config.stream_k) {
+    if (has_fusion || !config.stream_k || args.fusion.glu_limit > 0.0f) {
         GGML_ASSERT((rows_innermost ? args.ntj : nti) <= 65535); // gridDim.y limit
         mul_mat_q<type, J, fallback, prec_src1, has_fusion><<<block_nums_xy_tiling, block_dims, nbytes_shared, stream>>>
             (args.x, (const char *) args.fusion.gate, args.y, args.ids_dst, args.tile_spec, args.dst, nullptr,
